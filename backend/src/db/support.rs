@@ -2,16 +2,61 @@ use anyhow::Result;
 use sqlx::PgPool;
 
 use crate::models::{SupportConversation, SupportIdentity, SupportInboxItem, SupportMessage};
+use crate::security::sha256_hex;
 
-pub async fn create_support_conversation(
+fn support_advisory_lock_key(label: &str, value: &str) -> i64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in label.as_bytes().iter().chain(b":").chain(value.as_bytes()) {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash as i64
+}
+
+pub enum GuestSupportMessageInsert {
+    RateLimited,
+    ClosedOrMissing,
+    Inserted(SupportMessage),
+}
+
+pub async fn create_support_conversation_with_rate_limit(
     pool: &PgPool,
     guest_name: &str,
     guest_email: &str,
     customer_account_id: Option<i32>,
     body: &str,
     token: &str,
-) -> Result<(SupportConversation, SupportMessage)> {
+    max_per_email_10_minutes: i64,
+) -> Result<Option<(SupportConversation, SupportMessage)>> {
+    let normalized_email = guest_email.trim().to_ascii_lowercase();
+    let lock_key = support_advisory_lock_key("support_new_conv", &normalized_email);
     let mut transaction = pool.begin().await?;
+
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(lock_key)
+        .execute(&mut *transaction)
+        .await?;
+
+    sqlx::query("DELETE FROM support_sessions WHERE expires_at <= now()")
+        .execute(&mut *transaction)
+        .await?;
+
+    let recent_conversations = sqlx::query_scalar::<_, i64>(
+        r#"
+        SELECT COUNT(*)
+        FROM support_conversations
+        WHERE LOWER(guest_email) = LOWER($1)
+          AND created_at >= now() - INTERVAL '10 minutes'
+        "#,
+    )
+    .bind(&normalized_email)
+    .fetch_one(&mut *transaction)
+    .await?;
+
+    if recent_conversations >= max_per_email_10_minutes {
+        transaction.commit().await?;
+        return Ok(None);
+    }
 
     let conversation_id = sqlx::query_scalar::<_, i32>(
         r#"
@@ -61,7 +106,7 @@ pub async fn create_support_conversation(
         VALUES ($1, $2, now() + interval '30 days')
         "#,
     )
-    .bind(token)
+    .bind(sha256_hex(token.as_bytes()))
     .bind(conversation_id)
     .execute(&mut *transaction)
     .await?;
@@ -90,7 +135,7 @@ pub async fn create_support_conversation(
 
     transaction.commit().await?;
 
-    Ok((conversation, message))
+    Ok(Some((conversation, message)))
 }
 
 pub async fn authenticate_support_session(
@@ -107,7 +152,7 @@ pub async fn authenticate_support_session(
           AND support_sessions.expires_at > now()
         "#,
     )
-    .bind(token)
+    .bind(sha256_hex(token.as_bytes()))
     .fetch_optional(pool)
     .await
     .map_err(Into::into)
@@ -203,29 +248,21 @@ pub async fn fetch_support_messages(
     .map_err(Into::into)
 }
 
-pub async fn count_recent_support_conversations_for_guest_email(
-    pool: &PgPool,
-    guest_email: &str,
-) -> Result<i64> {
-    sqlx::query_scalar::<_, i64>(
-        r#"
-        SELECT COUNT(*)
-        FROM support_conversations
-        WHERE LOWER(guest_email) = LOWER($1)
-          AND created_at >= now() - INTERVAL '10 minutes'
-        "#,
-    )
-    .bind(guest_email)
-    .fetch_one(pool)
-    .await
-    .map_err(Into::into)
-}
-
-pub async fn count_recent_guest_support_messages(
+pub async fn insert_guest_support_message_with_rate_limit(
     pool: &PgPool,
     conversation_id: i32,
-) -> Result<i64> {
-    sqlx::query_scalar::<_, i64>(
+    body: &str,
+    max_per_minute: i64,
+) -> Result<GuestSupportMessageInsert> {
+    let lock_key = support_advisory_lock_key("support_guest_msg", &conversation_id.to_string());
+    let mut tx = pool.begin().await?;
+
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(lock_key)
+        .execute(&mut *tx)
+        .await?;
+
+    let recent_guest_messages = sqlx::query_scalar::<_, i64>(
         r#"
         SELECT COUNT(*)
         FROM support_messages
@@ -238,17 +275,46 @@ pub async fn count_recent_guest_support_messages(
         "#,
     )
     .bind(conversation_id)
-    .fetch_one(pool)
-    .await
-    .map_err(Into::into)
-}
+    .fetch_one(&mut *tx)
+    .await?;
 
-pub async fn insert_guest_support_message(
-    pool: &PgPool,
-    conversation_id: i32,
-    body: &str,
-) -> Result<Option<SupportMessage>> {
-    insert_support_message(pool, conversation_id, "guest", None, body).await
+    if recent_guest_messages >= max_per_minute {
+        tx.commit().await?;
+        return Ok(GuestSupportMessageInsert::RateLimited);
+    }
+
+    let message = sqlx::query_as::<_, SupportMessage>(
+        r#"
+        WITH active_conversation AS (
+            UPDATE support_conversations
+            SET updated_at = now(),
+                last_message_at = now()
+            WHERE id = $1
+              AND status IN ('open', 'pending')
+            RETURNING id
+        )
+        INSERT INTO support_messages (conversation_id, author_kind, body)
+        SELECT id, 'guest', $2
+        FROM active_conversation
+        RETURNING id,
+                  conversation_id,
+                  author_kind,
+                  admin_user_id,
+                  body,
+                  created_at::text AS created_at
+        "#,
+    )
+    .bind(conversation_id)
+    .bind(body)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    Ok(match message {
+        Some(msg) => GuestSupportMessageInsert::Inserted(msg),
+        None => GuestSupportMessageInsert::ClosedOrMissing,
+    })
 }
 
 pub async fn insert_admin_support_message(
@@ -281,6 +347,7 @@ pub async fn fetch_support_inbox(
     pool: &PgPool,
     status: Option<&str>,
     before: Option<i32>,
+    before_ts: Option<&str>,
     limit: i64,
 ) -> Result<Vec<SupportInboxItem>> {
     sqlx::query_as::<_, SupportInboxItem>(
@@ -311,17 +378,24 @@ pub async fn fetch_support_inbox(
           AND (
               $2::INTEGER IS NULL
               OR (support_conversations.last_message_at, support_conversations.id) < (
-                  SELECT cursor.last_message_at, cursor.id
-                  FROM support_conversations AS cursor
-                  WHERE cursor.id = $2
+                  COALESCE(
+                      NULLIF($3::TEXT, '')::timestamptz,
+                      (
+                          SELECT cursor.last_message_at
+                          FROM support_conversations AS cursor
+                          WHERE cursor.id = $2
+                      )
+                  ),
+                  $2
               )
           )
         ORDER BY support_conversations.last_message_at DESC, support_conversations.id DESC
-        LIMIT $3
+        LIMIT $4
         "#,
     )
     .bind(status)
     .bind(before)
+    .bind(before_ts)
     .bind(limit)
     .fetch_all(pool)
     .await

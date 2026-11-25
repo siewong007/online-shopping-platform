@@ -1,5 +1,6 @@
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 
+import { acquireModalInert } from "./modalInert";
 import {
   hasRecordFormErrors,
   type RecordFormErrors,
@@ -57,6 +58,7 @@ export function RecordModal({
   title
 }: RecordModalProps) {
   const titleId = useId();
+  const overlayRef = useRef<HTMLDivElement | null>(null);
   const dialogRef = useRef<HTMLElement | null>(null);
   const openerRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
@@ -80,6 +82,7 @@ export function RecordModal({
       document.body.style.overflow = "hidden";
     }
     openModalStack.push(modalToken);
+    const releaseInert = acquireModalInert(overlayRef.current ?? dialogRef.current);
 
     const getFocusables = () =>
       Array.from(
@@ -134,6 +137,7 @@ export function RecordModal({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => {
+      releaseInert();
       window.cancelAnimationFrame(frameId);
       window.removeEventListener("keydown", handleKeyDown);
       const stackIndex = openModalStack.lastIndexOf(modalToken);
@@ -155,7 +159,7 @@ export function RecordModal({
   }
 
   return (
-    <div className="record-modal-overlay">
+    <div className="record-modal-overlay" ref={overlayRef}>
       <div
         className="record-modal-scrim"
         aria-hidden="true"

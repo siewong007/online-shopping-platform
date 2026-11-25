@@ -98,7 +98,7 @@ impl Emailer {
             return;
         }
         if let Err(error) = db::enqueue_email(pool, recipient, &subject, &body).await {
-            tracing::warn!(%error, to = %recipient, subject = %subject, "failed to queue transactional email");
+            tracing::warn!(%error, to = %mask_email(recipient), subject = %subject, "failed to queue transactional email");
         }
     }
 
@@ -124,31 +124,67 @@ impl Emailer {
     }
 
     async fn process_outbox_batch(&self, pool: &PgPool) -> Result<()> {
-        for email in db::claim_due_emails(pool).await? {
-            match self
-                .deliver_once(&email.recipient, &email.subject, &email.body)
-                .await
-            {
-                Ok(()) => db::mark_email_sent(pool, email.id).await?,
+        if let Err(error) = db::prune_old_outbox_emails(pool).await {
+            tracing::warn!(%error, "email outbox cleanup failed");
+        }
+
+        let due_emails = db::claim_due_emails(pool).await?;
+        if due_emails.is_empty() {
+            return Ok(());
+        }
+
+        let transport = self.build_transport();
+        let from = parse_mailbox(&self.from);
+
+        for email in due_emails {
+            let masked_to = mask_email(&email.recipient);
+            let delivery_result = match (&from, &transport) {
+                (Ok(from_mailbox), Ok(smtp_transport)) => {
+                    self.deliver_once(
+                        smtp_transport,
+                        from_mailbox,
+                        &email.recipient,
+                        &email.subject,
+                        &email.body,
+                    )
+                    .await
+                }
+                (Err(error), _) => Err(anyhow::anyhow!("{error:#}")),
+                (_, Err(error)) => Err(anyhow::anyhow!("{error:#}")),
+            };
+            match delivery_result {
+                Ok(()) => {
+                    if let Err(error) = db::mark_email_sent(pool, email.id).await {
+                        tracing::warn!(id = email.id, %error, "failed to mark outbox email as sent");
+                        continue;
+                    }
+                }
                 Err(error) => {
-                    let error = format!("{error:#}");
+                    let error_summary = format!("{error:#}");
                     tracing::warn!(
                         id = email.id,
-                        to = %email.recipient,
+                        to = %masked_to,
                         subject = %email.subject,
-                        %error,
+                        error = %error_summary,
                         "transactional email delivery failed"
                     );
-                    if db::mark_email_failed(pool, email.id, &error).await? == "failed" {
-                        audit::service::record_event(
-                            pool,
-                            "system",
-                            "email_failed",
-                            "email_outbox",
-                            &email.id.to_string(),
-                            &format!("{}: {error}", email.subject),
-                        )
-                        .await;
+                    match db::mark_email_failed(pool, email.id, &error_summary).await {
+                        Ok(status) if status == "failed" => {
+                            audit::service::record_event(
+                                pool,
+                                "system",
+                                "email_failed",
+                                "email_outbox",
+                                &email.id.to_string(),
+                                &email.subject,
+                            )
+                            .await;
+                        }
+                        Ok(_) => {}
+                        Err(db_err) => {
+                            tracing::warn!(id = email.id, %db_err, "failed to record outbox delivery failure");
+                            continue;
+                        }
                     }
                 }
             }
@@ -158,14 +194,22 @@ impl Emailer {
 
     pub async fn enqueue_order_confirmation(&self, pool: &PgPool, order: &crate::models::Order) {
         let subject = format!("{} order #{} received", COMPANY_NAME, order.id);
+        let contact_line = if order.customer_phone.trim().is_empty() {
+            "We will contact you when your order is ready.".to_string()
+        } else {
+            format!(
+                "We will contact you at {} when your order is ready.",
+                order.customer_phone.trim()
+            )
+        };
         let body = format!(
-            "Hi {},\n\nThank you for your order #{} placed on {}.\n\n{}\n\nTotal: {}\n\nWe will contact you at {} when your order is ready.\n\n{}\n",
+            "Hi {},\n\nThank you for your order #{} placed on {}.\n\n{}\n\nTotal: {}\n\n{}\n\n{}\n",
             order.customer_name,
             order.id,
             order.created_at,
             format_order_lines(order),
             format_cents(i64::from(order.total_cents)),
-            order.customer_phone.trim(),
+            contact_line,
             COMPANY_NAME,
         );
         self.enqueue(pool, &order.customer_email, subject, body)
@@ -218,26 +262,62 @@ impl Emailer {
             .await;
     }
 
-    async fn deliver_once(&self, to: &str, subject: &str, body: &str) -> Result<()> {
-        let from = parse_mailbox(&self.from)?;
-        let recipient = parse_mailbox(to)?;
-        let message = Message::builder()
-            .from(from)
-            .to(recipient)
-            .subject(subject)
-            .body(body.to_string())
-            .context("transactional email could not be encoded")?;
+    pub async fn enqueue_password_reset(
+        &self,
+        pool: &PgPool,
+        recipient: &str,
+        display_name: &str,
+        reset_url: &str,
+    ) {
+        if !self.enabled {
+            return;
+        }
+        let subject = format!("Reset your {COMPANY_NAME} password");
+        let greeting = if display_name.trim().is_empty() {
+            "Hi".to_string()
+        } else {
+            format!("Hi {}", display_name.trim())
+        };
+        let body = format!(
+            "{greeting},\n\nWe received a request to reset the password for your {COMPANY_NAME} account.\n\nUse this link within 1 hour to choose a new password:\n{reset_url}\n\nIf you did not request this, you can safely ignore this email.\n\n{COMPANY_NAME}\n"
+        );
+        self.enqueue(pool, recipient, subject, body).await;
+    }
 
+    fn build_transport(&self) -> Result<AsyncSmtpTransport<Tokio1Executor>> {
         let mut builder = AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&self.host)
             .context("SMTP relay hostname is invalid")?
-            .port(self.port);
+            .port(self.port)
+            .timeout(Some(Duration::from_secs(10)));
         if let Some(username) = &self.username {
             builder = builder.credentials(Credentials::new(
                 username.clone(),
                 self.password.clone().unwrap_or_default(),
             ));
         }
-        let transport = builder.build();
+        Ok(builder.build())
+    }
+
+    async fn deliver_once(
+        &self,
+        transport: &AsyncSmtpTransport<Tokio1Executor>,
+        from: &Mailbox,
+        to: &str,
+        subject: &str,
+        body: &str,
+    ) -> Result<()> {
+        let address = to
+            .trim()
+            .parse::<lettre::Address>()
+            .map_err(|_| anyhow::anyhow!("recipient email address is invalid"))?;
+        let recipient = Mailbox::new(None, address);
+        let message = Message::builder()
+            .from(from.clone())
+            .to(recipient)
+            .subject(subject)
+            .body(body.to_string())
+            .context("transactional email could not be encoded")?;
+
         transport
             .send(message)
             .await
@@ -290,6 +370,17 @@ fn parse_mailbox(value: &str) -> Result<Mailbox> {
     value
         .parse::<Mailbox>()
         .with_context(|| format!("\"{value}\" is not a valid email address"))
+}
+
+fn mask_email(value: &str) -> String {
+    let trimmed = value.trim();
+    match trimmed.split_once('@') {
+        Some((local, domain)) => {
+            let prefix: String = local.chars().take(2).collect();
+            format!("{prefix}***@{domain}")
+        }
+        None => "***".to_string(),
+    }
 }
 
 fn format_cents(cents: i64) -> String {
@@ -394,6 +485,7 @@ mod tests {
             total_cents: 300,
             fulfillment_status: "received".to_string(),
             fulfillment_method: "pickup".to_string(),
+            channel: "web".to_string(),
             created_at: "2026-08-22 10:00:00+00".to_string(),
             items: vec![],
             fulfillment_history: vec![],

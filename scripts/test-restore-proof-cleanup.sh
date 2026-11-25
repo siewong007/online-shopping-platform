@@ -83,7 +83,7 @@ export FAKEBIN_DIR="$FAKEBIN"
 source "$ROOT/deploy/backup-capacity.sh"
 
 rm_count() {
-  [[ -f "$FAKEBIN/docker-rm.log" ]] && wc -l < "$FAKEBIN/docker-rm.log" || echo 0
+  [[ -f "$FAKEBIN/docker-rm.log" ]] && wc -l < "$FAKEBIN/docker-rm.log" | tr -d '[:space:]' || echo 0
 }
 reset_rm_log() { : > "$FAKEBIN/docker-rm.log"; }
 

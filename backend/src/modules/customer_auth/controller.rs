@@ -7,7 +7,11 @@ use axum::{
 use crate::{app_state::AppState, error};
 
 use super::{
-    dto::{CustomerAuthPayload, CustomerLoginInput, CustomerMePayload, CustomerRegisterInput},
+    dto::{
+        CustomerAuthPayload, CustomerLoginInput, CustomerMePayload,
+        CustomerPasswordResetConfirmInput, CustomerPasswordResetRequestInput,
+        CustomerPasswordResetRequestPayload, CustomerRegisterInput,
+    },
     model::CustomerIdentity,
     service,
 };
@@ -73,6 +77,25 @@ pub async fn logout_other_sessions(
     service::logout_other_sessions(&state.pool, &identity)
         .await
         .map(|()| StatusCode::NO_CONTENT)
+}
+
+pub async fn request_password_reset(
+    State(state): State<AppState>,
+    Json(input): Json<CustomerPasswordResetRequestInput>,
+) -> Result<(StatusCode, Json<CustomerPasswordResetRequestPayload>), error::HttpError> {
+    service::request_password_reset(&state, &input)
+        .await
+        .map(|payload| (StatusCode::ACCEPTED, Json(payload)))
+}
+
+pub async fn confirm_password_reset(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<CustomerPasswordResetConfirmInput>,
+) -> Result<Json<CustomerAuthPayload>, error::HttpError> {
+    service::confirm_password_reset(&state.pool, &input, user_agent(&headers).as_deref())
+        .await
+        .map(Json)
 }
 
 fn user_agent(headers: &HeaderMap) -> Option<String> {

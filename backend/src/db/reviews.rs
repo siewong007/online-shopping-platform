@@ -16,13 +16,13 @@ async fn fetch_product(pool: &PgPool, product_id: i32) -> Result<Option<Product>
                products.low_stock_threshold, products.image_url,
                review_stats.avg_rating, COALESCE(review_stats.review_count, 0) AS review_count
         FROM products
-        LEFT JOIN (
-            SELECT product_id, AVG(rating)::float8 AS avg_rating, COUNT(*)::bigint AS review_count
-            FROM product_reviews GROUP BY product_id
-        ) review_stats ON review_stats.product_id = products.id
+        LEFT JOIN LATERAL (
+            SELECT AVG(rating)::float8 AS avg_rating, COUNT(*)::bigint AS review_count
+            FROM product_reviews
+            WHERE product_id = products.id
+        ) review_stats ON TRUE
         WHERE products.id = $1
           AND products.featured = TRUE
-          AND products.stock_quantity > 0
         "#,
     )
     .bind(product_id)
@@ -44,6 +44,7 @@ async fn fetch_reviews(pool: &PgPool, product_id: i32) -> Result<Vec<ProductRevi
         JOIN customer_accounts ON customer_accounts.id = product_reviews.customer_account_id
         WHERE product_reviews.product_id = $1
         ORDER BY product_reviews.created_at DESC
+        LIMIT 100
         "#,
     )
     .bind(product_id)
@@ -101,20 +102,31 @@ pub async fn fetch_product_detail(
     product_id: i32,
     customer_account_id: Option<i32>,
 ) -> Result<Option<ProductDetailPayload>> {
-    let Some(product) = fetch_product(pool, product_id).await? else {
+    let reviews_fut = fetch_reviews(pool, product_id);
+    let already_reviewed_fut = async {
+        match customer_account_id {
+            Some(account_id) => has_reviewed(pool, product_id, account_id).await,
+            None => Ok(false),
+        }
+    };
+
+    let (product_opt, reviews, already_reviewed) = tokio::try_join!(
+        fetch_product(pool, product_id),
+        reviews_fut,
+        already_reviewed_fut
+    )?;
+
+    let Some(product) = product_opt else {
         return Ok(None);
     };
-    let reviews = fetch_reviews(pool, product_id).await?;
 
-    let (can_review, already_reviewed) = match customer_account_id {
-        Some(customer_account_id) => {
-            let already_reviewed = has_reviewed(pool, product_id, customer_account_id).await?;
-            let verified = find_verified_order_id(pool, product_id, customer_account_id)
+    let can_review = match customer_account_id {
+        Some(account_id) if !already_reviewed => {
+            find_verified_order_id(pool, product_id, account_id)
                 .await?
-                .is_some();
-            (verified && !already_reviewed, already_reviewed)
+                .is_some()
         }
-        None => (false, false),
+        _ => false,
     };
 
     Ok(Some(ProductDetailPayload {

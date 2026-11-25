@@ -1,4 +1,4 @@
-import { type ChangeEvent, useMemo, useState } from "react";
+import { type ChangeEvent, type FormEvent, useMemo, useState } from "react";
 
 import { ConfirmModal } from "../../../shared/components/ConfirmModal";
 import { ManagementTable } from "../../../shared/components/ManagementTable";
@@ -18,7 +18,8 @@ import type {
   Product,
   ProductImageImportReport,
   UpdateCategoryInput,
-  UpdateProductInput
+  UpdateProductInput,
+  UpdateProductStockInput
 } from "../types";
 
 const MAX_PRODUCT_IMAGE_BYTES = 1_000_000;
@@ -55,14 +56,18 @@ type CatalogPanelProps = {
   canCreate: boolean;
   canDelete: boolean;
   canUpdate: boolean;
+  canUpdateProduct?: boolean;
+  canUpdateStock?: boolean;
   categories: Category[];
   onCreateCategory: (input: CreateCategoryInput) => Promise<Category>;
   onCreateProduct: (input: CreateProductInput) => Promise<Product>;
   onDeleteCategory: (slug: string) => Promise<void>;
   onDeleteProduct: (productId: number) => Promise<void>;
   onRefreshCatalog: () => Promise<void>;
+  onSwitchTab?: (tab: "catalog" | "inventory") => void;
   onUpdateCategory: (slug: string, input: UpdateCategoryInput) => Promise<Category>;
   onUpdateProduct: (productId: number, input: UpdateProductInput) => Promise<Product>;
+  onUpdateProductStock?: (productId: number, input: UpdateProductStockInput) => Promise<Product>;
   products: Product[];
   variant?: "catalog" | "inventory";
 };
@@ -82,9 +87,10 @@ const categoryFields: RecordFormField<CreateCategoryInput>[] = [
     placeholder: "ceiling-fans",
     validate: (value) => {
       const slug = String(value).trim();
-      return slug.length === 0 || /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)
+      return slug.length === 0 ||
+        (slug.length <= 64 && slug !== "all" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug))
         ? null
-        : "Use lowercase letters, numbers and hyphens only.";
+        : "Use lowercase letters, numbers and hyphens only (up to 64 chars, not 'all').";
     }
   },
   {
@@ -180,7 +186,10 @@ function productInputFromForm(form: ProductFormState): CreateProductInput {
   };
 }
 
-function productFields(categories: Category[]): RecordFormField<ProductFormState>[] {
+function productFields(
+  categories: Category[],
+  isEditing: boolean
+): RecordFormField<ProductFormState>[] {
   return [
     {
       name: "name",
@@ -210,7 +219,7 @@ function productFields(categories: Category[]): RecordFormField<ProductFormState
     {
       name: "badge",
       label: "Badge",
-      required: true,
+      required: !isEditing,
       placeholder: "New Arrival"
     },
     {
@@ -223,8 +232,8 @@ function productFields(categories: Category[]): RecordFormField<ProductFormState
       name: "description",
       label: "Description",
       type: "textarea",
-      required: true,
-      minLength: 12,
+      required: !isEditing,
+      minLength: isEditing ? undefined : 12,
       placeholder: "Modern finish, integrated light kit and remote control for easy installs.",
       rows: 4
     },
@@ -290,17 +299,24 @@ export function CatalogPanel({
   canCreate,
   canDelete,
   canUpdate,
+  canUpdateProduct,
+  canUpdateStock,
   categories,
   onCreateCategory,
   onCreateProduct,
   onDeleteCategory,
   onDeleteProduct,
   onRefreshCatalog,
+  onSwitchTab,
   onUpdateCategory,
   onUpdateProduct,
+  onUpdateProductStock,
   products,
   variant = "catalog"
 }: CatalogPanelProps) {
+  const canEditCatalog = canUpdateProduct ?? canUpdate;
+  const canEditStock = canUpdateStock ?? canUpdate;
+  const canEditVariant = variant === "inventory" ? canEditStock || canEditCatalog : canEditCatalog;
   const { notify, notifyError } = useNotifications();
   const [categoryForm, setCategoryForm] = useState<CreateCategoryInput>({
     slug: "",
@@ -319,6 +335,9 @@ export function CatalogPanel({
   const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
   const [isCategoryEditOpen, setIsCategoryEditOpen] = useState(false);
   const [isProductModalOpen, setIsProductModalOpen] = useState(false);
+  const [stockModalProduct, setStockModalProduct] = useState<Product | null>(null);
+  const [stockForm, setStockForm] = useState({ stock_quantity: "0", low_stock_threshold: "0" });
+  const [isSavingStock, setIsSavingStock] = useState(false);
   const [isSavingCategory, setIsSavingCategory] = useState(false);
   const [isSavingProduct, setIsSavingProduct] = useState(false);
   const [deletingCategorySlug, setDeletingCategorySlug] = useState<string | null>(null);
@@ -425,7 +444,10 @@ export function CatalogPanel({
       setPendingConfirm(null);
     }
   };
-  const productFieldList = useMemo(() => productFields(categories), [categories]);
+  const productFieldList = useMemo(
+    () => productFields(categories, editingProductId !== null),
+    [categories, editingProductId]
+  );
   const categoryNameBySlug = useMemo(
     () => new Map(categories.map((category) => [category.slug, category.name])),
     [categories]
@@ -451,18 +473,20 @@ export function CatalogPanel({
   const productSearchText = (product: Product) =>
     `${product.name} ${product.tone} ${product.badge} ${categoryNameBySlug.get(product.category_slug) ?? product.category_slug}`;
 
-  const searchedProductCount = useMemo(() => {
+  const visibleProducts = useMemo(() => {
     const query = productSearch.trim().toLocaleLowerCase();
     if (!query) {
-      return filteredProducts.length;
+      return filteredProducts;
     }
 
     return filteredProducts.filter((product) =>
       `${product.name} ${product.tone} ${product.badge} ${categoryNameBySlug.get(product.category_slug) ?? product.category_slug}`
         .toLocaleLowerCase()
         .includes(query)
-    ).length;
+    );
   }, [categoryNameBySlug, filteredProducts, productSearch]);
+
+  const searchedProductCount = visibleProducts.length;
 
   const editingCategory =
     editingCategorySlug === null
@@ -488,11 +512,20 @@ export function CatalogPanel({
   const [prevProducts, setPrevProducts] = useState(products);
   if (prevProducts !== products) {
     setPrevProducts(products);
+    const currentProductIds = new Set<number | string>(products.map((product) => product.id));
     setSelectedProductIds((current) => {
-      const filtered = [...current].filter((id) => products.some((product) => product.id === id));
+      const filtered = [...current].filter((id) => currentProductIds.has(id));
       return filtered.length === current.size ? current : new Set(filtered);
     });
   }
+
+  const productCountByCategory = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const product of products) {
+      counts.set(product.category_slug, (counts.get(product.category_slug) ?? 0) + 1);
+    }
+    return counts;
+  }, [products]);
 
   const openCreateCategory = () => {
     setCategoryForm({ slug: "", name: "", teaser: "" });
@@ -520,6 +553,60 @@ export function CatalogPanel({
     setEditingProductId(product.id);
     setProductForm(productFormFromProduct(product));
     setIsProductModalOpen(true);
+  };
+
+  const openStockModal = (product: Product) => {
+    setStockModalProduct(product);
+    setStockForm({
+      stock_quantity: String(product.stock_quantity),
+      low_stock_threshold: String(product.low_stock_threshold)
+    });
+  };
+
+  const handleSaveStock = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!stockModalProduct || !onUpdateProductStock || !canEditStock) return;
+    const stockQuantity = Number(stockForm.stock_quantity);
+    const lowStockThreshold = Number(stockForm.low_stock_threshold);
+    if (
+      !Number.isInteger(stockQuantity) ||
+      stockQuantity < 0 ||
+      !Number.isInteger(lowStockThreshold) ||
+      lowStockThreshold < 0
+    ) {
+      notify({
+        severity: "warning",
+        title: "Check stock quantities",
+        message: "Stock quantity and low-stock threshold must be whole numbers 0 or greater.",
+        scope: "catalog",
+        dedupeKey: "catalog:stock:validation"
+      });
+      return;
+    }
+
+    setIsSavingStock(true);
+    try {
+      const updated = await onUpdateProductStock(stockModalProduct.id, {
+        stock_quantity: stockQuantity,
+        low_stock_threshold: lowStockThreshold
+      });
+      setStockModalProduct(null);
+      notify({
+        severity: "success",
+        title: "Stock updated",
+        message: `${updated.name} stock updated to ${updated.stock_quantity}.`,
+        scope: "catalog",
+        dedupeKey: `catalog:stock:${updated.id}:success`
+      });
+    } catch (error) {
+      notifyError(error, {
+        operation: "update product stock",
+        scope: "catalog",
+        dedupeKey: `catalog:stock:${stockModalProduct.id}:error`
+      });
+    } finally {
+      setIsSavingStock(false);
+    }
   };
 
   const closeProductModal = () => {
@@ -563,6 +650,7 @@ export function CatalogPanel({
       }
     });
     reader.readAsDataURL(file);
+    event.target.value = "";
   };
 
   const clearProductImage = () => setProductForm((current) => ({ ...current, image_url: "" }));
@@ -579,11 +667,31 @@ export function CatalogPanel({
       return;
     }
 
+    const resolvedSlug = categoryForm.slug.trim()
+      ? categoryForm.slug.trim().toLowerCase()
+      : slugify(categoryForm.name);
+    if (
+      !resolvedSlug ||
+      resolvedSlug === "all" ||
+      resolvedSlug.length > 64 ||
+      !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(resolvedSlug)
+    ) {
+      notify({
+        severity: "warning",
+        title: "Valid slug required",
+        message:
+          "Enter a lowercase ASCII slug (letters, numbers, hyphens, not 'all') when the category name has no ASCII letters.",
+        scope: "catalog",
+        dedupeKey: "catalog:category:slug:validation"
+      });
+      return;
+    }
+
     setIsSavingCategory(true);
 
     try {
       const category = await onCreateCategory({
-        slug: slugify(categoryForm.slug || categoryForm.name),
+        slug: resolvedSlug,
         name: categoryForm.name.trim(),
         teaser: categoryForm.teaser.trim()
       });
@@ -610,7 +718,7 @@ export function CatalogPanel({
   };
 
   const handleUpdateCategory = async () => {
-    if (!editingCategorySlug || !canUpdate) {
+    if (!editingCategorySlug || !canEditCatalog) {
       notify({
         severity: "error",
         title: "Category not updated",
@@ -687,7 +795,7 @@ export function CatalogPanel({
   };
 
   const handleSaveProduct = async () => {
-    const canSave = editingProductId === null ? canCreate : canUpdate;
+    const canSave = editingProductId === null ? canCreate : canEditCatalog;
 
     if (!canSave) {
       notify({
@@ -771,7 +879,22 @@ export function CatalogPanel({
     }
   };
 
-  const selectedProducts = products.filter((product) => selectedProductIds.has(product.id));
+  const selectedProducts = visibleProducts.filter((product) => selectedProductIds.has(product.id));
+
+  const updateProductCategoryFilter = (next: string) => {
+    setProductCategoryFilter(next);
+    setSelectedProductIds(new Set());
+  };
+
+  const updateProductStockFilter = (next: ProductStockFilter) => {
+    setProductStockFilter(next);
+    setSelectedProductIds(new Set());
+  };
+
+  const updateProductSearch = (next: string) => {
+    setProductSearch(next);
+    setSelectedProductIds(new Set());
+  };
 
   const requestBulkDelete = (scope: "selected" | "all") => {
     const targets = scope === "all" ? products : selectedProducts;
@@ -787,22 +910,61 @@ export function CatalogPanel({
     }
 
     setIsBulkActionRunning(true);
+    const succeededIds = new Set<number>();
+    let failedCount = 0;
+    let firstError: unknown = null;
+
     try {
-      await Promise.all(targets.map((product) => onDeleteProduct(product.id)));
-      setSelectedProductIds(new Set());
-      notify({
-        severity: "success",
-        title: "Inventory deleted",
-        message: `${targets.length} ${targets.length === 1 ? "record was" : "records were"} deleted successfully.`,
-        scope: "catalog",
-        dedupeKey: `catalog:product:bulk-delete:${scope}:success`
-      });
-    } catch (error) {
-      notifyError(error, {
-        operation: `delete ${scope} inventory records`,
-        scope: "catalog",
-        dedupeKey: `catalog:product:bulk-delete:${scope}:error`
-      });
+      for (let index = 0; index < targets.length; index += 5) {
+        const chunk = targets.slice(index, index + 5);
+        const results = await Promise.allSettled(
+          chunk.map((product) => onDeleteProduct(product.id))
+        );
+        results.forEach((result, offset) => {
+          if (result.status === "fulfilled") {
+            succeededIds.add(chunk[offset].id);
+          } else {
+            failedCount += 1;
+            if (firstError === null) {
+              firstError = result.reason;
+            }
+          }
+        });
+      }
+
+      if (succeededIds.size > 0) {
+        setSelectedProductIds((current) => {
+          const next = new Set(current);
+          for (const id of succeededIds) {
+            next.delete(id);
+          }
+          return next;
+        });
+      }
+
+      if (failedCount === 0) {
+        notify({
+          severity: "success",
+          title: "Inventory deleted",
+          message: `${targets.length} ${targets.length === 1 ? "record was" : "records were"} deleted successfully.`,
+          scope: "catalog",
+          dedupeKey: `catalog:product:bulk-delete:${scope}:success`
+        });
+      } else if (succeededIds.size > 0) {
+        notify({
+          severity: "warning",
+          title: "Bulk delete partially completed",
+          message: `${succeededIds.size} deleted, ${failedCount} could not be deleted (e.g. referenced by orders).`,
+          scope: "catalog",
+          dedupeKey: `catalog:product:bulk-delete:${scope}:partial`
+        });
+      } else {
+        notifyError(firstError, {
+          operation: `delete ${scope} inventory records`,
+          scope: "catalog",
+          dedupeKey: `catalog:product:bulk-delete:${scope}:error`
+        });
+      }
     } finally {
       setIsBulkActionRunning(false);
       setPendingConfirm(null);
@@ -823,29 +985,64 @@ export function CatalogPanel({
   };
 
   const handlePublishSelected = async () => {
-    if (!canUpdate || selectedProducts.length === 0) return;
+    if (!canEditCatalog || selectedProducts.length === 0) return;
 
     setIsBulkActionRunning(true);
+    const succeededIds = new Set<number>();
+    let failedCount = 0;
+    let firstError: unknown = null;
+
     try {
-      await Promise.all(
-        selectedProducts.map((product) =>
-          onUpdateProduct(product.id, { ...product, featured: true })
-        )
-      );
-      setSelectedProductIds(new Set());
-      notify({
-        severity: "success",
-        title: "Storefront activated",
-        message: `${selectedProducts.length} ${selectedProducts.length === 1 ? "product is" : "products are"} now visible on the storefront.`,
-        scope: "catalog",
-        dedupeKey: "catalog:product:bulk-publish:success"
-      });
-    } catch (error) {
-      notifyError(error, {
-        operation: "activate selected products on the storefront",
-        scope: "catalog",
-        dedupeKey: "catalog:product:bulk-publish:error"
-      });
+      for (let index = 0; index < selectedProducts.length; index += 5) {
+        const chunk = selectedProducts.slice(index, index + 5);
+        const results = await Promise.allSettled(
+          chunk.map((product) => onUpdateProduct(product.id, { ...product, featured: true }))
+        );
+        results.forEach((result, offset) => {
+          if (result.status === "fulfilled") {
+            succeededIds.add(chunk[offset].id);
+          } else {
+            failedCount += 1;
+            if (firstError === null) {
+              firstError = result.reason;
+            }
+          }
+        });
+      }
+
+      if (succeededIds.size > 0) {
+        setSelectedProductIds((current) => {
+          const next = new Set(current);
+          for (const id of succeededIds) {
+            next.delete(id);
+          }
+          return next;
+        });
+      }
+
+      if (failedCount === 0) {
+        notify({
+          severity: "success",
+          title: "Storefront activated",
+          message: `${selectedProducts.length} ${selectedProducts.length === 1 ? "product is" : "products are"} now visible on the storefront.`,
+          scope: "catalog",
+          dedupeKey: "catalog:product:bulk-publish:success"
+        });
+      } else if (succeededIds.size > 0) {
+        notify({
+          severity: "warning",
+          title: "Bulk activation partially completed",
+          message: `${succeededIds.size} activated, ${failedCount} failed.`,
+          scope: "catalog",
+          dedupeKey: "catalog:product:bulk-publish:partial"
+        });
+      } else {
+        notifyError(firstError, {
+          operation: "activate selected products on the storefront",
+          scope: "catalog",
+          dedupeKey: "catalog:product:bulk-publish:error"
+        });
+      }
     } finally {
       setIsBulkActionRunning(false);
     }
@@ -873,10 +1070,8 @@ export function CatalogPanel({
       key: "products",
       label: "Products",
       align: "right" as const,
-      sortValue: (category: Category) =>
-        products.filter((product) => product.category_slug === category.slug).length,
-      render: (category: Category) =>
-        products.filter((product) => product.category_slug === category.slug).length
+      sortValue: (category: Category) => productCountByCategory.get(category.slug) ?? 0,
+      render: (category: Category) => productCountByCategory.get(category.slug) ?? 0
     },
     {
       key: "actions",
@@ -888,7 +1083,7 @@ export function CatalogPanel({
           <div className="management-action-stack">
             <button
               className="outline-button table-action"
-              disabled={!canUpdate || isAllCategory}
+              disabled={!canEditCatalog || isAllCategory}
               onClick={() => openEditCategory(category)}
               type="button"
             >
@@ -991,6 +1186,8 @@ export function CatalogPanel({
               src={product.image_url}
               alt=""
               className="product-thumbnail"
+              decoding="async"
+              loading="lazy"
               onError={(event) => {
                 event.currentTarget.style.display = "none";
               }}
@@ -1007,9 +1204,19 @@ export function CatalogPanel({
       align: "right" as const,
       render: (product: Product) => (
         <div className="management-action-stack">
+          {onUpdateProductStock ? (
+            <button
+              className="outline-button table-action"
+              disabled={!canEditStock}
+              onClick={() => openStockModal(product)}
+              type="button"
+            >
+              Stock
+            </button>
+          ) : null}
           <button
             className="outline-button table-action"
-            disabled={!canUpdate}
+            disabled={!canEditCatalog}
             onClick={() => openEditProduct(product)}
             type="button"
           >
@@ -1087,9 +1294,20 @@ export function CatalogPanel({
               : "Manage categories and products"}
           </h3>
         </div>
-        <span className={`status-pill ${canCreate || canUpdate || canDelete ? "live" : ""}`}>
-          {canCreate || canUpdate || canDelete ? "Writable" : "Read only"}
-        </span>
+        <div className="admin-actions">
+          {onSwitchTab ? (
+            <button
+              className="outline-button"
+              onClick={() => onSwitchTab(variant === "inventory" ? "catalog" : "inventory")}
+              type="button"
+            >
+              {variant === "inventory" ? "Open Catalog manager" : "Open Inventory stock"}
+            </button>
+          ) : null}
+          <span className={`status-pill ${canCreate || canEditVariant || canDelete ? "live" : ""}`}>
+            {canCreate || canEditVariant || canDelete ? "Writable" : "Read only"}
+          </span>
+        </div>
       </div>
 
       <div className="record-toolbar">
@@ -1112,22 +1330,26 @@ export function CatalogPanel({
           {variant === "inventory" ? "Add Inventory Item" : "Create Product"}
         </button>
         {variant === "catalog" ? (
-          <label className={`outline-button catalogue-import${canCreate ? "" : " is-disabled"}`}>
+          <label
+            className={`outline-button catalogue-import${canCreate && canEditCatalog ? "" : " is-disabled"}`}
+          >
             {isImporting ? "Importing…" : "Import from AutoCount"}
             <input
               accept=".csv,text/csv"
-              disabled={!canCreate || isImporting}
+              disabled={!canCreate || !canEditCatalog || isImporting}
               onChange={handleImportFile}
               type="file"
             />
           </label>
         ) : null}
         {variant === "catalog" ? (
-          <label className={`outline-button catalogue-import${canUpdate ? "" : " is-disabled"}`}>
+          <label
+            className={`outline-button catalogue-import${canEditCatalog ? "" : " is-disabled"}`}
+          >
             {isCheckingImages ? "Checking images…" : "Check image manifest"}
             <input
               accept=".csv,text/csv"
-              disabled={!canUpdate || isCheckingImages || isApplyingImages}
+              disabled={!canEditCatalog || isCheckingImages || isApplyingImages}
               onChange={handleImageManifestFile}
               type="file"
             />
@@ -1138,7 +1360,9 @@ export function CatalogPanel({
         imageImportReport.approved_rows > 0 ? (
           <button
             className="solid-button"
-            disabled={!canUpdate || isApplyingImages || imageImportReport.products_updated === 0}
+            disabled={
+              !canEditCatalog || isApplyingImages || imageImportReport.products_updated === 0
+            }
             onClick={requestApplyImageManifest}
             type="button"
           >
@@ -1236,6 +1460,7 @@ export function CatalogPanel({
               </div>
             </div>
             <ManagementTable
+              key="categories-table"
               columns={categoryColumns}
               emptyMessage={
                 categories.length === 0
@@ -1283,7 +1508,9 @@ export function CatalogPanel({
                 <div className="inventory-bulk-controls">
                   <div className="inventory-bulk-selection-actions">
                     <button
-                      disabled={!canUpdate || selectedProducts.length === 0 || isBulkActionRunning}
+                      disabled={
+                        !canEditCatalog || selectedProducts.length === 0 || isBulkActionRunning
+                      }
                       onClick={() => void handlePublishSelected()}
                       type="button"
                     >
@@ -1311,6 +1538,7 @@ export function CatalogPanel({
               </div>
             ) : null}
             <ManagementTable
+              key={`products-table-${variant}`}
               columns={productColumns}
               emptyMessage={
                 products.length === 0
@@ -1324,7 +1552,7 @@ export function CatalogPanel({
                     <select
                       aria-label="Filter by category"
                       className="table-select"
-                      onChange={(event) => setProductCategoryFilter(event.target.value)}
+                      onChange={(event) => updateProductCategoryFilter(event.target.value)}
                       value={productCategoryFilter}
                     >
                       <option value="all">All categories</option>
@@ -1357,7 +1585,7 @@ export function CatalogPanel({
                             : "outline-button table-action"
                         }
                         key={pill.key}
-                        onClick={() => setProductStockFilter(pill.key)}
+                        onClick={() => updateProductStockFilter(pill.key)}
                         type="button"
                       >
                         {pill.label}
@@ -1369,8 +1597,8 @@ export function CatalogPanel({
               getRowKey={(product) => product.id}
               getSearchText={productSearchText}
               initialSortKey="name"
-              onRowClick={canUpdate ? openEditProduct : undefined}
-              onSearchChange={setProductSearch}
+              onRowClick={canEditCatalog ? openEditProduct : undefined}
+              onSearchChange={updateProductSearch}
               onSelectionChange={variant === "inventory" ? setSelectedProductIds : undefined}
               rows={filteredProducts}
               searchPlaceholder="Search products, brand, or category..."
@@ -1417,12 +1645,12 @@ export function CatalogPanel({
           isBusy={isSavingCategory}
           isOpen={isCategoryEditOpen}
           onClose={closeCategoryEdit}
-          statusLabel={canUpdate ? "Writable" : "Read only"}
-          statusTone={canUpdate ? "live" : undefined}
+          statusLabel={canEditCatalog ? "Writable" : "Read only"}
+          statusTone={canEditCatalog ? "live" : undefined}
           title={editingCategory?.name ?? "Edit category"}
         >
           <RecordForm
-            disabled={!canUpdate}
+            disabled={!canEditCatalog}
             fields={updateCategoryFields}
             isSubmitting={isSavingCategory}
             onCancel={closeCategoryEdit}
@@ -1445,7 +1673,7 @@ export function CatalogPanel({
             ? canCreate
               ? "Writable"
               : "Read only"
-            : canUpdate
+            : canEditCatalog
               ? "Writable"
               : "Read only"
         }
@@ -1454,7 +1682,7 @@ export function CatalogPanel({
             ? canCreate
               ? "live"
               : undefined
-            : canUpdate
+            : canEditCatalog
               ? "live"
               : undefined
         }
@@ -1467,7 +1695,7 @@ export function CatalogPanel({
         }
       >
         <RecordForm
-          disabled={editingProductId === null ? !canCreate : !canUpdate}
+          disabled={editingProductId === null ? !canCreate : !canEditCatalog}
           fields={productFieldList}
           isSubmitting={isSavingProduct}
           onCancel={closeProductModal}
@@ -1481,7 +1709,7 @@ export function CatalogPanel({
               <span>Product image</span>
               <input
                 accept="image/png,image/jpeg,image/webp,image/gif"
-                disabled={editingProductId === null ? !canCreate : !canUpdate}
+                disabled={editingProductId === null ? !canCreate : !canEditCatalog}
                 onChange={handleImageFileChange}
                 type="file"
               />
@@ -1490,7 +1718,12 @@ export function CatalogPanel({
             {productForm.image_url.trim() ? (
               <>
                 <img src={productForm.image_url.trim()} alt="Product preview" />
-                <button className="text-link" onClick={clearProductImage} type="button">
+                <button
+                  className="text-link"
+                  disabled={editingProductId === null ? !canCreate : !canEditCatalog}
+                  onClick={clearProductImage}
+                  type="button"
+                >
                   Remove image
                 </button>
               </>
@@ -1499,6 +1732,71 @@ export function CatalogPanel({
             )}
           </div>
         </RecordForm>
+      </RecordModal>
+
+      <RecordModal
+        eyebrow="Stock control"
+        isBusy={isSavingStock}
+        isOpen={stockModalProduct !== null}
+        onClose={() => {
+          if (!isSavingStock) setStockModalProduct(null);
+        }}
+        statusLabel={canEditStock ? "Writable" : "Read only"}
+        statusTone={canEditStock ? "live" : undefined}
+        title={stockModalProduct ? `Adjust stock: ${stockModalProduct.name}` : "Adjust stock"}
+      >
+        <form className="admin-form" onSubmit={(event) => void handleSaveStock(event)}>
+          <div className="admin-form-grid">
+            <label className="admin-field">
+              Stock quantity
+              <input
+                disabled={!canEditStock || isSavingStock}
+                min="0"
+                onChange={(event) =>
+                  setStockForm((current) => ({ ...current, stock_quantity: event.target.value }))
+                }
+                required
+                step="1"
+                type="number"
+                value={stockForm.stock_quantity}
+              />
+            </label>
+            <label className="admin-field">
+              Low stock threshold
+              <input
+                disabled={!canEditStock || isSavingStock}
+                min="0"
+                onChange={(event) =>
+                  setStockForm((current) => ({
+                    ...current,
+                    low_stock_threshold: event.target.value
+                  }))
+                }
+                required
+                step="1"
+                type="number"
+                value={stockForm.low_stock_threshold}
+              />
+            </label>
+          </div>
+          <div className="form-actions split-actions">
+            <button
+              className="solid-button"
+              disabled={!canEditStock || isSavingStock}
+              type="submit"
+            >
+              {isSavingStock ? "Saving..." : "Save Stock"}
+            </button>
+            <button
+              className="outline-button"
+              disabled={isSavingStock}
+              onClick={() => setStockModalProduct(null)}
+              type="button"
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
       </RecordModal>
 
       <ConfirmModal

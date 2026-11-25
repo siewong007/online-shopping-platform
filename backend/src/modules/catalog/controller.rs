@@ -26,11 +26,27 @@ pub async fn admin_catalog(
     State(state): State<AppState>,
     identity: AdminIdentity,
 ) -> Result<Json<AdminCatalogPayload>, error::HttpError> {
-    permissions::service::ensure_permission(
+    permissions::service::ensure_any_permission(
         &state.pool,
         &identity,
-        permissions::model::ADMIN_CATALOG_PAGE,
-        permissions::model::PermissionAction::Read,
+        &[
+            (
+                permissions::model::ADMIN_CATALOG_PAGE,
+                permissions::model::PermissionAction::Read,
+            ),
+            (
+                permissions::model::ADMIN_INVENTORY_PAGE,
+                permissions::model::PermissionAction::Read,
+            ),
+            (
+                permissions::model::ADMIN_ORDERS_PAGE,
+                permissions::model::PermissionAction::Create,
+            ),
+            (
+                permissions::model::ADMIN_ORDERS_PAGE,
+                permissions::model::PermissionAction::Update,
+            ),
+        ],
         "catalog",
     )
     .await?;
@@ -169,11 +185,19 @@ pub async fn update_product_stock(
     Path(product_id): Path<i32>,
     Json(input): Json<UpdateProductStockInput>,
 ) -> Result<Json<Product>, error::HttpError> {
-    permissions::service::ensure_permission(
+    permissions::service::ensure_any_permission(
         &state.pool,
         &identity,
-        permissions::model::ADMIN_CATALOG_PAGE,
-        permissions::model::PermissionAction::Update,
+        &[
+            (
+                permissions::model::ADMIN_CATALOG_PAGE,
+                permissions::model::PermissionAction::Update,
+            ),
+            (
+                permissions::model::ADMIN_INVENTORY_PAGE,
+                permissions::model::PermissionAction::Update,
+            ),
+        ],
         "catalog",
     )
     .await?;
@@ -196,6 +220,14 @@ pub async fn import_catalogue(
         &identity,
         permissions::model::ADMIN_CATALOG_PAGE,
         permissions::model::PermissionAction::Create,
+        "catalog",
+    )
+    .await?;
+    permissions::service::ensure_permission(
+        &state.pool,
+        &identity,
+        permissions::model::ADMIN_CATALOG_PAGE,
+        permissions::model::PermissionAction::Update,
         "catalog",
     )
     .await?;

@@ -88,6 +88,7 @@ export type StorefrontSort = "featured" | "price_asc" | "price_desc" | "name";
 export type StorefrontQueryParams = {
   q?: string;
   category?: string;
+  categories?: string[];
   minPriceCents?: number;
   maxPriceCents?: number;
   sort?: StorefrontSort;

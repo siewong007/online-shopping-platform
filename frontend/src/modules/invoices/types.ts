@@ -32,6 +32,7 @@ export type Invoice = {
   subtotal_cents: number;
   discount_cents: number;
   tax_cents: number;
+  shipping_cents: number;
   total_cents: number;
   amount_paid_cents: number;
   issued_at: string;

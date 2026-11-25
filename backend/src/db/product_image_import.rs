@@ -5,7 +5,10 @@ use sqlx::PgPool;
 
 use crate::models::{ProductImageImportReport, ProductImageManifestRow};
 
-use super::{catalog::validate_product_image_url, catalogue_import::parse_csv_line};
+use super::{
+    catalog::validate_first_party_product_image_path,
+    catalogue_import::{parse_csv_line, split_csv_records},
+};
 
 const REQUIRED_HEADERS: &[&str] = &[
     "item_code",
@@ -25,28 +28,25 @@ fn accepted_rights_status(value: &str) -> bool {
 }
 
 fn validate_first_party_path(value: &str) -> Result<()> {
-    validate_product_image_url(value)?;
-    let lower = value.to_ascii_lowercase();
-    if !lower.starts_with("/product-images/") {
-        bail!("image_url must use Ekoway-controlled /product-images/ storage");
-    }
-    if value.contains("..") || value.contains('\\') || value.contains('?') || value.contains('#') {
-        bail!("image_url contains an unsafe path segment");
-    }
-    if ![".webp", ".png", ".jpg", ".jpeg", ".gif"]
-        .iter()
-        .any(|extension| lower.ends_with(extension))
-    {
-        bail!("image_url must end in WebP, PNG, JPEG, or GIF");
-    }
-    Ok(())
+    validate_first_party_product_image_path(value)
 }
 
 pub fn parse_product_image_manifest(
     body: &str,
 ) -> Result<(Vec<ProductImageManifestRow>, usize, Vec<String>)> {
-    let mut lines = body.lines().filter(|line| !line.trim().is_empty());
-    let header_line = lines.next().ok_or_else(|| anyhow!("The file is empty."))?;
+    let (approved, pending, _rows_read, problems) = parse_product_image_manifest_with_count(body)?;
+    Ok((approved, pending, problems))
+}
+
+fn parse_product_image_manifest_with_count(
+    body: &str,
+) -> Result<(Vec<ProductImageManifestRow>, usize, usize, Vec<String>)> {
+    let all_records = split_csv_records(body)?;
+    let rows_read = all_records.len().saturating_sub(1);
+    let mut records = all_records.into_iter();
+    let (_, header_line) = records
+        .next()
+        .ok_or_else(|| anyhow!("The file is empty."))?;
     let headers: Vec<String> = parse_csv_line(header_line.trim_start_matches('\u{feff}'))
         .into_iter()
         .map(|header| header.trim().to_ascii_lowercase())
@@ -67,9 +67,8 @@ pub fn parse_product_image_manifest(
     let mut problems = Vec::new();
     let mut approved_by_key: BTreeMap<(String, String), String> = BTreeMap::new();
 
-    for (offset, line) in lines.enumerate() {
-        let line_number = offset + 2;
-        let fields = parse_csv_line(line);
+    for (line_number, line) in records {
+        let fields = parse_csv_line(&line);
         let get = |name: &str| {
             index_of(name)
                 .and_then(|index| fields.get(index))
@@ -139,7 +138,7 @@ pub fn parse_product_image_manifest(
         });
     }
 
-    Ok((approved, pending, problems))
+    Ok((approved, pending, rows_read, problems))
 }
 
 pub async fn import_product_image_manifest(
@@ -148,12 +147,11 @@ pub async fn import_product_image_manifest(
     dry_run: bool,
     changed_by: &str,
 ) -> Result<ProductImageImportReport> {
-    let rows_read = body
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .count()
-        .saturating_sub(1);
-    let (approved_rows, rows_pending, mut problems) = parse_product_image_manifest(body)?;
+    let owned_body = body.to_string();
+    let (approved_rows, rows_pending, rows_read, mut problems) =
+        tokio::task::spawn_blocking(move || parse_product_image_manifest_with_count(&owned_body))
+            .await
+            .map_err(|error| anyhow!("Product image manifest parsing task failed: {error}"))??;
     let approved_count = approved_rows.len();
     let mut products_matched = 0usize;
     let mut products_updated = 0usize;

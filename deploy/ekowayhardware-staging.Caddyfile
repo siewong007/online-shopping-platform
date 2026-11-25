@@ -4,11 +4,12 @@ staging.ekowayhardware.com {
     header ?Strict-Transport-Security "max-age=31536000; includeSubDomains"
 
     # Staging gate — hash from /opt/online-shopping-staging/basic-auth.hash
-    # Exclude Bearer-authenticated API requests and payment webhooks so browser
-    # Authorization: Bearer headers and external gateway callbacks are not rejected.
+    # Exclude payment webhooks and strictly token-authenticated API routes whose Rust handlers
+    # validate bearer tokens and fail closed with 401 on invalid tokens. Never exempt HTML/SPA
+    # routes or unauthenticated endpoints (/api/storefront, /api/admin/login, /api/account/login,
+    # /api/account/register, /api/checkout*, /api/customer-portal/lookup, /api/support/conversations).
     @staging_gate {
-        not header_regexp Authorization ^(?i)Bearer\s+\S+
-        not path /api/payments/hitpay/webhook /api/payments/senangpay/callback
+        expression `!path('/api/payments/hitpay/webhook', '/api/payments/senangpay/callback') && !(header_regexp('Authorization', '(?i)^Bearer\s+\S+') && path('/api/admin/*', '/api/account/me', '/api/account/logout', '/api/account/sessions', '/api/account/sessions/*', '/api/account/products/*', '/api/customer-portal/me/*', '/api/support/conversation', '/api/support/messages', '/api/offers', '/api/checkout/quote') && !path('/api/admin/login', '/api/admin/login/verify'))`
     }
     basic_auth @staging_gate {
         staging __STAGING_BASIC_AUTH_HASH__

@@ -1,11 +1,9 @@
 [Unit]
 Description=Check the online-shopping root filesystem disk usage (df -P)
 After=network.target
-# N4-style wiring: on any non-zero exit, systemd starts the shared failure notifier (persistent
-# marker + CRITICAL journal entry + optional BACKUP_NOTIFY_HOOK, see notify-backup-failure.sh).
-# The notifier is backup-worded; check-disk-usage.sh additionally writes its own disk-specific
-# marker and user.warning journal entry so the precise signal is never lost.
-OnFailure=online-shopping-backup-notify.service
+# Disk usage alerts emit their own marker ($DISK_APP_DIR/disk-usage.marker), user.warning journal
+# entry, and BACKUP_NOTIFY_HOOK notification; do not wire OnFailure=online-shopping-backup-notify.service
+# so a disk warning is not misreported as a backup job failure.
 
 [Service]
 Type=oneshot

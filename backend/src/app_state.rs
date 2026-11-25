@@ -1,3 +1,5 @@
+use std::sync::{Arc, atomic::AtomicBool};
+
 use sqlx::PgPool;
 
 use crate::{
@@ -17,6 +19,8 @@ pub struct AppState {
     pub app_is_production: bool,
     pub rate_limiter: RateLimiter,
     pub turnstile: TurnstileConfig,
+    pub frontend_origin: String,
+    pub schema_verified: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -29,10 +33,12 @@ impl AppState {
             payment_activation_mode: PaymentActivationMode::Disabled,
             emailer: Emailer::disabled(),
             mfa: MfaConfig::disabled(),
-            trust_proxy: true,
+            trust_proxy: false,
             app_is_production: false,
             rate_limiter: RateLimiter::disabled(),
             turnstile: TurnstileConfig::disabled(),
+            frontend_origin: "http://localhost:5173".to_string(),
+            schema_verified: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -45,10 +51,12 @@ impl AppState {
             payment_activation_mode,
             emailer: Emailer::disabled(),
             mfa: MfaConfig::disabled(),
-            trust_proxy: true,
+            trust_proxy: false,
             app_is_production: false,
             rate_limiter: RateLimiter::disabled(),
             turnstile: TurnstileConfig::disabled(),
+            frontend_origin: "http://localhost:5173".to_string(),
+            schema_verified: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -79,6 +87,15 @@ impl AppState {
 
     pub fn with_turnstile(mut self, turnstile: TurnstileConfig) -> Self {
         self.turnstile = turnstile;
+        self
+    }
+
+    pub fn with_frontend_origin(mut self, frontend_origin: impl Into<String>) -> Self {
+        self.frontend_origin = frontend_origin
+            .into()
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
         self
     }
 }

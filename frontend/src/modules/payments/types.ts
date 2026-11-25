@@ -7,7 +7,9 @@ export type Payment = {
   order_customer_email: string;
   order_subtotal_cents: number;
   idempotency_key: string;
+  provider: string;
   amount_cents: number;
+  amount_refunded_cents: number;
   method: string;
   status: PaymentStatus;
   reference: string;
@@ -28,3 +30,25 @@ export type CreatePaymentInput = {
 };
 
 export type UpdatePaymentInput = Omit<CreatePaymentInput, "order_id" | "idempotency_key">;
+
+export type GatewayReconciliationResult = {
+  payment_id: number;
+  provider: string;
+  status: string;
+  changed: boolean;
+};
+
+export type RefundPaymentInput = {
+  amount_cents?: number;
+  idempotency_key: string;
+};
+
+export type GatewayRefundResult = {
+  payment_id: number;
+  provider: string;
+  provider_refund_id: string;
+  amount_cents: number;
+  currency: string;
+  status: string;
+  duplicate: boolean;
+};

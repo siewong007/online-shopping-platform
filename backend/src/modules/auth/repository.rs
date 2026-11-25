@@ -32,11 +32,15 @@ pub async fn fetch_super_admin_role(pool: &PgPool) -> Result<Role> {
     crate::db::fetch_super_admin_role(pool).await
 }
 
-pub async fn fetch_role_page_permissions(
+pub async fn fetch_permission_pages(pool: &PgPool) -> Result<Vec<crate::models::PermissionPage>> {
+    crate::db::fetch_permission_pages(pool).await
+}
+
+pub async fn fetch_role_page_permission_rows(
     pool: &PgPool,
     role_id: i32,
 ) -> Result<Vec<RolePagePermission>> {
-    crate::db::fetch_role_page_permissions(pool, role_id).await
+    crate::db::fetch_role_page_permission_rows(pool, role_id).await
 }
 
 pub async fn insert_admin_session(pool: &PgPool, admin_user_id: i32, token: &str) -> Result<()> {

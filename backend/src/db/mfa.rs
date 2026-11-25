@@ -146,7 +146,7 @@ pub async fn fetch_live_admin_mfa_challenge(
 
 pub async fn consume_admin_mfa_challenge(pool: &PgPool, challenge_id: uuid::Uuid) -> Result<bool> {
     let result = sqlx::query(
-        "UPDATE admin_mfa_challenges SET consumed_at = now() WHERE id = $1 AND consumed_at IS NULL",
+        "UPDATE admin_mfa_challenges SET consumed_at = now() WHERE id = $1 AND consumed_at IS NULL AND expires_at > now()",
     )
     .bind(challenge_id)
     .execute(pool)
@@ -177,6 +177,24 @@ pub async fn record_admin_mfa_challenge_attempt(
     .await?;
 
     Ok(exhausted)
+}
+
+/// Replaces pending login challenges with the new one so prior challenges cannot accumulate.
+pub async fn expire_admin_mfa_login_challenges(pool: &PgPool, admin_user_id: i32) -> Result<()> {
+    sqlx::query(
+        r#"
+        UPDATE admin_mfa_challenges
+        SET consumed_at = now()
+        WHERE admin_user_id = $1
+          AND purpose = 'login'
+          AND consumed_at IS NULL
+        "#,
+    )
+    .bind(admin_user_id)
+    .execute(pool)
+    .await?;
+
+    Ok(())
 }
 
 /// Replaces pending enrollment challenges with the new one, so at most one live QR code exists.

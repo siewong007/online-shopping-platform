@@ -105,6 +105,7 @@ export type Order = {
   customer_name: string;
   customer_email: string;
   customer_phone?: string;
+  channel?: string;
   subtotal_cents: number;
   discount_cents?: number;
   tax_cents?: number;

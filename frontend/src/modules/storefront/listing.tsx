@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { useI18n } from "../../i18n/LanguageContext";
-import { isGenericPlaceholderImage, productStockState } from "./helpers";
+import { isGenericPlaceholderImage, localizeCategoryName, productStockState } from "./helpers";
 import type { JobLens, JobLensId } from "./jobLenses";
 import type { Category, Product, StorefrontPayload, StorefrontSort } from "../../types";
 import type { PublicOffersPayload } from "../offers/types";
 
 export type StorefrontViewProps = {
   activeJobId: JobLensId | null;
+  cartQuantitiesById?: Map<number, number>;
   filteredProducts: Product[];
   isRefetching: boolean;
   isShowingFallbackData: boolean;
@@ -17,9 +18,11 @@ export type StorefrontViewProps = {
   onSaleOnly: boolean;
   onChangeInStockOnly: (next: boolean) => void;
   onChangeOnSaleOnly: (next: boolean) => void;
+  onFiltersOpenChange?: (open: boolean) => void;
   maxPriceCents: number | null;
   minPriceCents: number | null;
   onAddToCart: (product: Product) => void;
+  onApplyVoucher?: (code: string) => void;
   onChangeCategory: (slug: string) => void;
   onChangeMaxPrice: (value: number | null) => void;
   onChangeMinPrice: (value: number | null) => void;
@@ -27,14 +30,17 @@ export type StorefrontViewProps = {
   onChangeSort: (value: StorefrontSort) => void;
   onGrabPromotion: (promotionId: number) => void;
   onReturnFocusComplete: () => void;
-  onSelectJob: (jobId: JobLensId) => void;
+  onSelectJob: (jobId: JobLensId | null) => void;
+  onUpdateQuantity?: (productId: number, quantity: number) => void;
   onViewProduct: (productId: number) => void;
   publicOffers: PublicOffersPayload | null;
   returnFocusProductId: number | null;
   searchTerm: string;
   selectedCategory: string;
+  selectedPromotionId?: number | null;
   sortOption: StorefrontSort;
   storefront: StorefrontPayload;
+  voucherCode?: string;
 };
 
 export function IconClose() {
@@ -95,7 +101,15 @@ export function ListingStockLine({ product }: { product: Product }) {
 
 // Shared missing-image / real-image media button for both listing modes — consistent
 // treatment everywhere, per design/SYSTEM.md §6 and design/assets/ICON-GUIDE.md.
-export function ListingProductMedia({ onOpen, product }: { onOpen: () => void; product: Product }) {
+export function ListingProductMedia({
+  onOpen,
+  priority = false,
+  product
+}: {
+  onOpen: () => void;
+  priority?: boolean;
+  product: Product;
+}) {
   const { t } = useI18n();
   const [imageFailed, setImageFailed] = useState(false);
   const showImage = !imageFailed && !isGenericPlaceholderImage(product.image_url);
@@ -111,7 +125,9 @@ export function ListingProductMedia({ onOpen, product }: { onOpen: () => void; p
         <img
           src={product.image_url}
           alt={product.name}
-          loading="lazy"
+          decoding="async"
+          fetchPriority={priority ? "high" : undefined}
+          loading={priority ? "eager" : "lazy"}
           onError={() => setImageFailed(true)}
         />
       ) : (
@@ -139,7 +155,7 @@ export function JobBand({
   activeJob: JobLens | null;
   departmentCount: number;
   jobs: JobLens[];
-  onSelectJob: (jobId: JobLensId) => void;
+  onSelectJob: (jobId: JobLensId | null) => void;
   productCount: number;
 }) {
   const { t } = useI18n();
@@ -152,7 +168,7 @@ export function JobBand({
           <button
             aria-pressed={activeJob?.id === job.id}
             key={job.id}
-            onClick={() => onSelectJob(job.id)}
+            onClick={() => onSelectJob(activeJob?.id === job.id ? null : job.id)}
             type="button"
           >
             {job.name}
@@ -176,7 +192,7 @@ export function JobContextRail({
   job: JobLens;
   products: Product[];
 }) {
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
   const counts = products.reduce<Map<string, number>>((result, product) => {
     result.set(product.category_slug, (result.get(product.category_slug) ?? 0) + 1);
     return result;
@@ -206,7 +222,7 @@ export function JobContextRail({
         <h2>{t("shop.jobs.departments")}</h2>
         {departments.map(({ category, count }) => (
           <div key={category!.slug}>
-            <span>{category!.name}</span>
+            <span>{localizeCategoryName(category!, lang)}</span>
             <b>{count}</b>
           </div>
         ))}
@@ -224,7 +240,7 @@ export function JobContextDisclosure({
   job: JobLens;
   products: Product[];
 }) {
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
   const counts = products.reduce<Map<string, number>>((result, product) => {
     result.set(product.category_slug, (result.get(product.category_slug) ?? 0) + 1);
     return result;
@@ -259,7 +275,7 @@ export function JobContextDisclosure({
             <h2>{t("shop.jobs.departments")}</h2>
             {departments.map(({ category, count }) => (
               <div key={category!.slug}>
-                <span>{category!.name}</span>
+                <span>{localizeCategoryName(category!, lang)}</span>
                 <b>{count}</b>
               </div>
             ))}

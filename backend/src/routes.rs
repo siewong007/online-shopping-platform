@@ -1,11 +1,15 @@
 use axum::{
     Router,
-    extract::DefaultBodyLimit,
-    http::{HeaderName, HeaderValue, Method, header::AUTHORIZATION, header::CONTENT_TYPE},
-    middleware,
+    extract::{DefaultBodyLimit, Request},
+    http::{
+        HeaderName, HeaderValue, Method,
+        header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE},
+    },
+    middleware::{self, Next},
+    response::Response,
     routing::{delete, get, post, put},
 };
-use tower_http::{cors::CorsLayer, trace::TraceLayer};
+use tower_http::{compression::CompressionLayer, cors::CorsLayer, trace::TraceLayer};
 
 use crate::{
     app_state::AppState,
@@ -34,9 +38,10 @@ pub fn build_router(state: AppState, frontend_origin: HeaderValue) -> Router {
         ]);
 
     let turnstile_layer = middleware::from_fn_with_state(state.clone(), turnstile::verify);
+    let rate_limit_layer = middleware::from_fn_with_state(state.clone(), rate_limit::limit);
 
     // Unauthenticated surfaces a bot can hammer cheaply sit behind the fixed-window per-IP
-    // limiter. Admin routes, provider webhooks and `/api/health` stay outside it.
+    // limiter. Provider webhooks and `/api/health` stay outside it.
     let public = Router::new()
         .route("/api/storefront", get(storefront::controller::storefront))
         .route(
@@ -47,6 +52,7 @@ pub fn build_router(state: AppState, frontend_origin: HeaderValue) -> Router {
             "/api/storefront/products/{product_id}",
             get(reviews::controller::product_detail),
         )
+        .route("/api/offers", get(offers::controller::public_offers))
         .route(
             "/api/support/conversations",
             post(support::controller::create_conversation).route_layer(turnstile_layer.clone()),
@@ -86,6 +92,15 @@ pub fn build_router(state: AppState, frontend_origin: HeaderValue) -> Router {
             post(customer_auth::controller::login).route_layer(turnstile_layer.clone()),
         )
         .route(
+            "/api/account/password-reset/request",
+            post(customer_auth::controller::request_password_reset)
+                .route_layer(turnstile_layer.clone()),
+        )
+        .route(
+            "/api/account/password-reset/confirm",
+            post(customer_auth::controller::confirm_password_reset),
+        )
+        .route(
             "/api/account/logout",
             post(customer_auth::controller::logout),
         )
@@ -106,15 +121,11 @@ pub fn build_router(state: AppState, frontend_origin: HeaderValue) -> Router {
             "/api/account/products/{product_id}/reviews",
             post(reviews::controller::create_review).route_layer(turnstile_layer.clone()),
         )
-        .route_layer(middleware::from_fn_with_state(
-            state.clone(),
-            rate_limit::limit,
-        ));
+        .route_layer(rate_limit_layer.clone());
 
     Router::new()
         .merge(public)
         .route("/api/health", get(health::controller::health))
-        .route("/api/offers", get(offers::controller::public_offers))
         .route(
             "/api/customer-portal/me/membership",
             get(customer_portal::controller::membership),
@@ -129,30 +140,32 @@ pub fn build_router(state: AppState, frontend_origin: HeaderValue) -> Router {
         )
         .route(
             "/api/admin/login",
-            post(auth::controller::login).route_layer(turnstile_layer.clone()),
+            post(auth::controller::login)
+                .route_layer(turnstile_layer.clone())
+                .route_layer(rate_limit_layer.clone()),
         )
         .route(
             "/api/admin/login/verify",
-            post(mfa::controller::login_verify),
+            post(mfa::controller::login_verify).route_layer(rate_limit_layer.clone()),
         )
         .route("/api/admin/logout", post(auth::controller::logout))
         .route(
             "/api/admin/mfa/enrollment",
-            post(mfa::controller::begin_enrollment),
+            post(mfa::controller::begin_enrollment).route_layer(rate_limit_layer.clone()),
         )
         .route(
             "/api/admin/mfa/enrollment/verify",
-            post(mfa::controller::confirm_enrollment),
+            post(mfa::controller::confirm_enrollment).route_layer(rate_limit_layer.clone()),
         )
         .route(
             "/api/admin/mfa/disable",
-            post(mfa::controller::disable_factor),
+            post(mfa::controller::disable_factor).route_layer(rate_limit_layer.clone()),
         )
         .route("/api/admin/mfa/status", get(mfa::controller::status))
         .route("/api/admin/me", get(auth::controller::me))
         .route(
             "/api/admin/me/password",
-            put(admin_users::controller::change_own_password),
+            put(admin_users::controller::change_own_password).route_layer(rate_limit_layer),
         )
         .route(
             "/api/admin/users",
@@ -169,6 +182,10 @@ pub fn build_router(state: AppState, frontend_origin: HeaderValue) -> Router {
         .route(
             "/api/admin/users/{user_id}/password",
             put(admin_users::controller::admin_reset_password),
+        )
+        .route(
+            "/api/admin/users/{user_id}/mfa",
+            delete(mfa::controller::admin_reset_user_mfa),
         )
         .route(
             "/api/admin/dashboard",
@@ -357,6 +374,30 @@ pub fn build_router(state: AppState, frontend_origin: HeaderValue) -> Router {
             post(payments::controller::hitpay_webhook),
         )
         .with_state(state)
+        .layer(CompressionLayer::new())
+        .layer(middleware::from_fn(security_headers))
         .layer(TraceLayer::new_for_http())
         .layer(cors)
+}
+
+async fn security_headers(request: Request, next: Next) -> Response {
+    let is_sitemap = request.uri().path() == "/api/storefront/sitemap.xml";
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-frame-options"),
+        HeaderValue::from_static("DENY"),
+    );
+    headers.insert(
+        HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("no-referrer"),
+    );
+    if !is_sitemap && !headers.contains_key(CACHE_CONTROL) {
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    response
 }

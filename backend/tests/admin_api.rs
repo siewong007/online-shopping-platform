@@ -602,6 +602,7 @@ async fn product_image_manifest_checks_before_apply_and_records_history(pool: Pg
 
 #[sqlx::test]
 async fn invoice_from_order_uses_invoice_prefix_and_sequence(pool: PgPool) {
+    common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "invoice-admin", "secret123").await;
     let app = common::app(pool);
     let token = common::login(app.clone(), "invoice-admin", "secret123").await;
@@ -639,6 +640,7 @@ async fn invoice_from_order_uses_invoice_prefix_and_sequence(pool: PgPool) {
 
 #[sqlx::test]
 async fn invoice_billing_validation_hardens_einvoice_fields(pool: PgPool) {
+    common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "invoice-billing-admin", "secret123").await;
     let app = common::app(pool);
     let token = common::login(app.clone(), "invoice-billing-admin", "secret123").await;
@@ -715,6 +717,7 @@ async fn invoice_billing_validation_hardens_einvoice_fields(pool: PgPool) {
 
 #[sqlx::test]
 async fn autocount_export_downloads_csv_and_marks_invoices(pool: PgPool) {
+    common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "autocount-admin", "secret123").await;
     let app = common::app(pool);
     let token = common::login(app.clone(), "autocount-admin", "secret123").await;
@@ -778,6 +781,7 @@ async fn autocount_export_downloads_csv_and_marks_invoices(pool: PgPool) {
 
 #[sqlx::test]
 async fn fulfillment_status_flow_writes_history_and_advances_sales(pool: PgPool) {
+    common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "fulfillment-admin", "secret123").await;
     sqlx::query(
         "UPDATE system_settings SET value = 'true' WHERE key = 'shipping.standard.enabled'",
@@ -940,6 +944,7 @@ async fn fulfillment_status_flow_writes_history_and_advances_sales(pool: PgPool)
 
 #[sqlx::test]
 async fn pickup_fulfillment_flow_completes_and_rejects_delivery_only_status(pool: PgPool) {
+    common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "pickup-admin", "secret123").await;
     let app = common::app(pool.clone());
     let token = common::login(app.clone(), "pickup-admin", "secret123").await;
@@ -1003,6 +1008,7 @@ async fn pickup_fulfillment_flow_completes_and_rejects_delivery_only_status(pool
 
 #[sqlx::test]
 async fn canceled_order_can_no_longer_be_edited(pool: PgPool) {
+    common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "edit-guard-admin", "secret123").await;
     let app = common::app(pool.clone());
     let token = common::login(app.clone(), "edit-guard-admin", "secret123").await;
@@ -1042,6 +1048,7 @@ async fn canceled_order_can_no_longer_be_edited(pool: PgPool) {
 
 #[sqlx::test]
 async fn cancelling_a_sale_also_cancels_fulfillment(pool: PgPool) {
+    common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "sale-cancel-admin", "secret123").await;
     let app = common::app(pool.clone());
     let token = common::login(app.clone(), "sale-cancel-admin", "secret123").await;
@@ -1098,12 +1105,19 @@ async fn cancelling_a_sale_also_cancels_fulfillment(pool: PgPool) {
 
 #[sqlx::test]
 async fn public_customer_lookup_scopes_orders_by_email_case_insensitively(pool: PgPool) {
-    let app = common::app(pool);
+    common::publish_seed_products(&pool).await;
+    let app = common::app(pool.clone());
 
     let matching_order_id =
         create_checkout_order(&app, "Case Buyer", "CaseCustomer@example.com", 1).await;
     let other_order_id =
         create_checkout_order(&app, "Other Buyer", "other-buyer@example.com", 2).await;
+
+    sqlx::query("UPDATE order_sales_meta SET payment_status = 'paid' WHERE order_id = $1")
+        .bind(matching_order_id as i32)
+        .execute(&pool)
+        .await
+        .expect("mark matching order paid");
 
     let (lookup_status, lookup_body) =
         lookup_customer(&app, "casecustomer@example.com", matching_order_id, None).await;
@@ -1112,7 +1126,7 @@ async fn public_customer_lookup_scopes_orders_by_email_case_insensitively(pool: 
         lookup_body["profile"]["customer_email"],
         "casecustomer@example.com"
     );
-    assert_eq!(lookup_body["profile"]["membership_tier"], "Bronze");
+    assert_eq!(lookup_body["profile"]["membership_tier"], "Silver");
 
     let orders = lookup_body["orders"]
         .as_array()
@@ -1203,6 +1217,7 @@ async fn public_customer_lookup_rejects_profile_only_customers_without_an_order(
 
 #[sqlx::test]
 async fn public_customer_lookup_supports_order_without_profile(pool: PgPool) {
+    common::publish_seed_products(&pool).await;
     let app = common::app(pool.clone());
     let order_id = create_checkout_order(&app, "Order Only", "order-only@example.com", 1).await;
 
@@ -1227,7 +1242,8 @@ async fn public_customer_lookup_supports_order_without_profile(pool: PgPool) {
 
 #[sqlx::test]
 async fn public_customer_lookup_returns_only_the_ownership_proving_order(pool: PgPool) {
-    let app = common::app(pool);
+    common::publish_seed_products(&pool).await;
+    let app = common::app(pool.clone());
     let mut created_order_ids = Vec::new();
 
     for index in 0..22 {
@@ -1240,6 +1256,19 @@ async fn public_customer_lookup_returns_only_the_ownership_proving_order(pool: P
         .await;
         created_order_ids.push(order_id);
     }
+
+    // Guest lookup must hide profile points/lifetime spend while the order is unpaid,
+    // and reveal them once the order is paid.
+    let (unpaid_status, unpaid_body) =
+        lookup_customer(&app, "limit-buyer@example.com", created_order_ids[0], None).await;
+    assert_eq!(unpaid_status, StatusCode::OK, "{unpaid_body}");
+    assert!(unpaid_body["profile"].is_null(), "{unpaid_body}");
+
+    sqlx::query("UPDATE order_sales_meta SET payment_status = 'paid' WHERE order_id = $1")
+        .bind(created_order_ids[0])
+        .execute(&pool)
+        .await
+        .expect("mark order paid");
 
     // Use the oldest order to prove that ownership verification checks all of a customer's
     // orders, not just recent ones. The response must then contain exactly the order the
@@ -1256,6 +1285,7 @@ async fn public_customer_lookup_returns_only_the_ownership_proving_order(pool: P
 
 #[sqlx::test]
 async fn public_customer_lookup_ignores_admin_token_for_scope(pool: PgPool) {
+    common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "lookup-admin", "secret123").await;
     let app = common::app(pool);
     let token = common::login(app.clone(), "lookup-admin", "secret123").await;
@@ -1314,6 +1344,7 @@ async fn settings_update_roundtrip(pool: PgPool) {
 
 #[sqlx::test]
 async fn admin_shipping_rate_update_changes_checkout_quote(pool: PgPool) {
+    common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "shipping-settings", "secret123").await;
     let app = common::app(pool);
     let token = common::login(app.clone(), "shipping-settings", "secret123").await;
@@ -1430,6 +1461,7 @@ async fn settings_update_rejects_sequence_moving_backwards(pool: PgPool) {
 
 #[sqlx::test]
 async fn concurrent_invoice_creation_allocates_distinct_sequential_numbers(pool: PgPool) {
+    common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "invoice-race-admin", "secret123").await;
     let app = common::app(pool.clone());
     let token = common::login(app.clone(), "invoice-race-admin", "secret123").await;
@@ -1472,6 +1504,7 @@ async fn concurrent_invoice_creation_allocates_distinct_sequential_numbers(pool:
 
 #[sqlx::test]
 async fn dashboard_live_metrics_reflect_orders_and_unpaid_invoices(pool: PgPool) {
+    common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "metrics-admin", "secret123").await;
     let app = common::app(pool);
     let token = common::login(app.clone(), "metrics-admin", "secret123").await;
@@ -1877,4 +1910,60 @@ async fn manual_stock_adjustment_remains_functional_and_audited(pool: PgPool) {
         audit_action, "update",
         "manual stock adjustment must remain audited"
     );
+}
+
+#[sqlx::test]
+async fn admin_orders_record_channel_and_support_server_search(pool: PgPool) {
+    common::publish_seed_products(&pool).await;
+    common::create_admin(&pool, "Super Admin", "search-admin", "secret123").await;
+    let app = common::app(pool);
+    let token = common::login(app.clone(), "search-admin", "secret123").await;
+
+    let web_order_id = create_checkout_order(&app, "Web Shopper", "web@example.com", 1).await;
+
+    let (admin_order_status, admin_order_body) = common::request(
+        app.clone(),
+        Method::POST,
+        "/api/admin/orders",
+        Some(&token),
+        Some(json!({
+            "customer_name": "Counter Contractor",
+            "customer_email": "counter@example.com",
+            "items": [{ "product_id": 1, "quantity": 1 }]
+        })),
+    )
+    .await;
+    assert_eq!(
+        admin_order_status,
+        StatusCode::CREATED,
+        "{admin_order_body}"
+    );
+    assert_eq!(admin_order_body["channel"], "admin");
+
+    let (list_status, list_body) = common::request(
+        app.clone(),
+        Method::GET,
+        "/api/admin/orders?q=Counter",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(list_status, StatusCode::OK, "{list_body}");
+    let items = list_body["items"].as_array().expect("items array");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["customer_email"], "counter@example.com");
+    assert_eq!(items[0]["channel"], "admin");
+
+    let (web_search_status, web_search_body) = common::request(
+        app,
+        Method::GET,
+        &format!("/api/admin/orders?q=%23{web_order_id}"),
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(web_search_status, StatusCode::OK, "{web_search_body}");
+    let web_items = web_search_body["items"].as_array().expect("items array");
+    assert_eq!(web_items.len(), 1);
+    assert_eq!(web_items[0]["channel"], "web");
 }

@@ -1,5 +1,6 @@
 import { type FormEvent, useMemo, useState } from "react";
 
+import { orderTotalCents } from "../../../app/adminHelpers";
 import { ConfirmModal } from "../../../shared/components/ConfirmModal";
 import { ManagementTable } from "../../../shared/components/ManagementTable";
 import { RecordModal } from "../../../shared/components/RecordModal";
@@ -23,6 +24,7 @@ type OrderFormLine = {
 type OrderFormState = {
   customer_name: string;
   customer_email: string;
+  customer_phone: string;
   fulfillment_method: FulfillmentMethod;
   items: OrderFormLine[];
 };
@@ -30,16 +32,25 @@ type OrderFormState = {
 type OrderControlPanelProps = {
   canCreate: boolean;
   canDelete: boolean;
+  canSwitchToOrdersOrFulfillment?: boolean;
+  canSwitchToSales?: boolean;
   canUpdate: boolean;
+  canUpdateFulfillment?: boolean;
+  canUpdateOrder?: boolean;
   hasMore: boolean;
   isLoadingMore: boolean;
+  onClearSelectedOrderIdsFilter?: () => void;
   onCreateOrder: (input: CreateOrderInput) => Promise<Order>;
   onDeleteOrder: (orderId: number) => Promise<void>;
   onLoadMore: () => void;
+  onSearchQueryChange?: (q: string) => void;
+  onSwitchTab?: (tab: "orders" | "fulfillment" | "sales") => void;
   onUpdateOrder: (orderId: number, input: CreateOrderInput) => Promise<Order>;
   onUpdateFulfillment: (orderId: number, input: UpdateOrderFulfillmentInput) => Promise<Order>;
   orders: Order[];
   products: Product[];
+  searchQuery?: string;
+  selectedOrderIdsFilter?: number[] | null;
   variant?: "orders" | "fulfillment";
 };
 
@@ -137,6 +148,7 @@ function emptyOrderForm(products: Product[]): OrderFormState {
   return {
     customer_name: "",
     customer_email: "",
+    customer_phone: "",
     fulfillment_method: "pickup",
     items: [newOrderLine(products[0]?.id ? String(products[0].id) : "")]
   };
@@ -146,6 +158,7 @@ function orderToForm(order: Order): OrderFormState {
   return {
     customer_name: order.customer_name,
     customer_email: order.customer_email,
+    customer_phone: order.customer_phone ?? "",
     fulfillment_method: order.fulfillment_method,
     items: order.items.map((item) => newOrderLine(String(item.product_id), item.quantity))
   };
@@ -170,6 +183,7 @@ function normalizeOrderForm(form: OrderFormState): CreateOrderInput {
   return {
     customer_name: form.customer_name.trim(),
     customer_email: form.customer_email.trim(),
+    customer_phone: form.customer_phone.trim(),
     fulfillment_method: form.fulfillment_method,
     items
   };
@@ -178,16 +192,25 @@ function normalizeOrderForm(form: OrderFormState): CreateOrderInput {
 export function OrderControlPanel({
   canCreate,
   canDelete,
+  canSwitchToOrdersOrFulfillment = true,
+  canSwitchToSales = true,
   canUpdate,
+  canUpdateFulfillment,
+  canUpdateOrder,
   hasMore,
   isLoadingMore,
+  onClearSelectedOrderIdsFilter,
   onCreateOrder,
   onDeleteOrder,
   onLoadMore,
+  onSearchQueryChange,
+  onSwitchTab,
   onUpdateOrder,
   onUpdateFulfillment,
   orders,
   products,
+  searchQuery,
+  selectedOrderIdsFilter = null,
   variant = "orders"
 }: OrderControlPanelProps) {
   const { notify, notifyError } = useNotifications();
@@ -206,7 +229,11 @@ export function OrderControlPanel({
   const [confirmDeleteOrder, setConfirmDeleteOrder] = useState<Order | null>(null);
   const [orderSearch, setOrderSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<OrderStatusFilter>("all");
-  const canSave = editingOrderId === null ? canCreate : canUpdate;
+  const canEditOrder = canUpdateOrder ?? canUpdate;
+  const canAdvanceFulfillment = canUpdateFulfillment ?? canUpdate;
+  const canSave = editingOrderId === null ? canCreate : canEditOrder;
+  const editingOrder =
+    editingOrderId === null ? null : (orders.find((order) => order.id === editingOrderId) ?? null);
   const fulfillmentOrder =
     fulfillmentOrderId === null
       ? null
@@ -214,24 +241,35 @@ export function OrderControlPanel({
   const fulfillmentNextStatuses = fulfillmentOrder ? nextFulfillmentStatuses(fulfillmentOrder) : [];
   const historyOrder =
     historyOrderId === null ? null : (orders.find((order) => order.id === historyOrderId) ?? null);
-  const filteredOrders = useMemo(
-    () => orders.filter((order) => matchesOrderStatusFilter(order, statusFilter)),
-    [orders, statusFilter]
-  );
+  const filteredOrders = useMemo(() => {
+    const selectedSet =
+      selectedOrderIdsFilter && selectedOrderIdsFilter.length > 0
+        ? new Set(selectedOrderIdsFilter)
+        : null;
+    return orders.filter((order) => {
+      if (selectedSet && !selectedSet.has(order.id)) return false;
+      return matchesOrderStatusFilter(order, statusFilter);
+    });
+  }, [orders, selectedOrderIdsFilter, statusFilter]);
   const orderSearchText = (order: Order) =>
-    `#${order.id} ${order.customer_name} ${order.customer_email} ${fulfillmentLabel(order.fulfillment_status)} ${fulfillmentLabel(order.fulfillment_method)} ${order.items.map((item) => item.product_name).join(" ")}`;
+    `#${order.id} ${order.customer_name} ${order.customer_email} ${order.customer_phone ?? ""} ${fulfillmentLabel(order.fulfillment_status)} ${fulfillmentLabel(order.fulfillment_method)} ${order.items.map((item) => item.product_name).join(" ")}`;
+  const effectiveOrderSearch = searchQuery ?? orderSearch;
   const searchedOrderCount = useMemo(() => {
-    const query = orderSearch.trim().toLocaleLowerCase();
+    if (onSearchQueryChange) {
+      return filteredOrders.length;
+    }
+
+    const query = effectiveOrderSearch.trim().toLocaleLowerCase();
     if (!query) {
       return filteredOrders.length;
     }
 
     return filteredOrders.filter((order) =>
-      `#${order.id} ${order.customer_name} ${order.customer_email} ${fulfillmentLabel(order.fulfillment_status)} ${fulfillmentLabel(order.fulfillment_method)} ${order.items.map((item) => item.product_name).join(" ")}`
+      `#${order.id} ${order.customer_name} ${order.customer_email} ${order.customer_phone ?? ""} ${fulfillmentLabel(order.fulfillment_status)} ${fulfillmentLabel(order.fulfillment_method)} ${order.items.map((item) => item.product_name).join(" ")}`
         .toLocaleLowerCase()
         .includes(query)
     ).length;
-  }, [filteredOrders, orderSearch]);
+  }, [effectiveOrderSearch, filteredOrders, onSearchQueryChange]);
   const previewSubtotal = form.items.reduce((sum, item) => {
     const product = products.find((candidate) => candidate.id === Number(item.product_id));
     const quantity = Number(item.quantity);
@@ -362,7 +400,7 @@ export function OrderControlPanel({
   const handleSubmitFulfillment = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
-    if (!fulfillmentOrder || !canUpdate) {
+    if (!fulfillmentOrder || !canAdvanceFulfillment) {
       notify({
         severity: "error",
         title: "Fulfillment not changed",
@@ -489,8 +527,8 @@ export function OrderControlPanel({
       key: "subtotal",
       label: "Total",
       align: "right" as const,
-      sortValue: (order: Order) => order.subtotal_cents,
-      render: (order: Order) => currencyFromCents(order.subtotal_cents)
+      sortValue: (order: Order) => orderTotalCents(order),
+      render: (order: Order) => currencyFromCents(orderTotalCents(order))
     },
     {
       key: "fulfillment",
@@ -518,7 +556,7 @@ export function OrderControlPanel({
         <div className="management-action-stack">
           <button
             className="solid-button table-action"
-            disabled={!canUpdate || nextFulfillmentStatuses(order).length === 0}
+            disabled={!canAdvanceFulfillment || nextFulfillmentStatuses(order).length === 0}
             onClick={() => openFulfillmentEditor(order)}
             type="button"
           >
@@ -533,7 +571,12 @@ export function OrderControlPanel({
           </button>
           <button
             className="outline-button table-action"
-            disabled={!canUpdate}
+            disabled={
+              !canEditOrder ||
+              order.fulfillment_status === "completed" ||
+              order.fulfillment_status === "delivered" ||
+              order.fulfillment_status === "canceled"
+            }
             onClick={() => editOrder(order)}
             type="button"
           >
@@ -567,7 +610,34 @@ export function OrderControlPanel({
             </h3>
           </div>
           <div className="admin-actions">
-            <span className={`status-pill ${canCreate || canUpdate || canDelete ? "live" : ""}`}>
+            {selectedOrderIdsFilter &&
+            selectedOrderIdsFilter.length > 0 &&
+            onClearSelectedOrderIdsFilter ? (
+              <button
+                className="outline-button"
+                onClick={onClearSelectedOrderIdsFilter}
+                type="button"
+              >
+                Show all orders ({selectedOrderIdsFilter.length} selected)
+              </button>
+            ) : null}
+            {onSwitchTab && canSwitchToOrdersOrFulfillment ? (
+              <button
+                className="outline-button"
+                onClick={() => onSwitchTab(variant === "fulfillment" ? "orders" : "fulfillment")}
+                type="button"
+              >
+                {variant === "fulfillment" ? "Open Order book" : "Open Fulfillment queue"}
+              </button>
+            ) : null}
+            {onSwitchTab && canSwitchToSales ? (
+              <button className="outline-button" onClick={() => onSwitchTab("sales")} type="button">
+                Open Sales ledger
+              </button>
+            ) : null}
+            <span
+              className={`status-pill ${canCreate || canEditOrder || canAdvanceFulfillment || canDelete ? "live" : ""}`}
+            >
               {orders.length} {orders.length === 1 ? "order" : "orders"}
             </span>
             {variant !== "fulfillment" ? (
@@ -583,7 +653,7 @@ export function OrderControlPanel({
           </div>
         </div>
 
-        {orders.length === 0 ? (
+        {orders.length === 0 && !searchQuery?.trim() ? (
           <p>No orders have been placed yet.</p>
         ) : (
           <ManagementTable
@@ -619,10 +689,14 @@ export function OrderControlPanel({
             initialSortKey="id"
             isLoadingMore={isLoadingMore}
             onLoadMore={onLoadMore}
-            onSearchChange={setOrderSearch}
+            onSearchChange={(next) => {
+              setOrderSearch(next);
+              onSearchQueryChange?.(next);
+            }}
             rows={filteredOrders}
             searchPlaceholder="Search order #, customer, or item..."
-            searchValue={orderSearch}
+            searchValue={searchQuery ?? orderSearch}
+            serverFiltered={Boolean(onSearchQueryChange)}
             summaryText={`${searchedOrderCount} of ${orders.length} ${orders.length === 1 ? "order" : "orders"}`}
             tableLabel={
               variant === "fulfillment" ? "Fulfillment management table" : "Order management table"
@@ -641,130 +715,147 @@ export function OrderControlPanel({
         statusTone={canSave ? "live" : undefined}
         title={editingOrderId === null ? "Build customer order" : "Modify order"}
       >
-        <form className="admin-form" onSubmit={handleSubmitOrder}>
-          <div className="admin-form-grid">
-            <label className="admin-field">
-              Customer name
-              <input
-                disabled={!canSave}
-                value={form.customer_name}
-                onChange={(event) =>
-                  setForm((current) => ({ ...current, customer_name: event.target.value }))
-                }
-                required
-              />
-            </label>
+        {isEditorOpen ? (
+          <form className="admin-form" onSubmit={handleSubmitOrder}>
+            <div className="admin-form-grid">
+              <label className="admin-field">
+                Customer name
+                <input
+                  disabled={!canSave}
+                  value={form.customer_name}
+                  onChange={(event) =>
+                    setForm((current) => ({ ...current, customer_name: event.target.value }))
+                  }
+                  required
+                />
+              </label>
 
-            <label className="admin-field">
-              Customer email
-              <input
-                disabled={!canSave}
-                type="email"
-                value={form.customer_email}
-                onChange={(event) =>
-                  setForm((current) => ({ ...current, customer_email: event.target.value }))
-                }
-                required
-              />
-            </label>
+              <label className="admin-field">
+                Customer email
+                <input
+                  disabled={!canSave}
+                  type="email"
+                  value={form.customer_email}
+                  onChange={(event) =>
+                    setForm((current) => ({ ...current, customer_email: event.target.value }))
+                  }
+                  required
+                />
+              </label>
 
-            <label className="admin-field">
-              Fulfillment method
-              <select
+              <label className="admin-field">
+                Customer phone
+                <input
+                  disabled={!canSave}
+                  type="tel"
+                  value={form.customer_phone}
+                  onChange={(event) =>
+                    setForm((current) => ({ ...current, customer_phone: event.target.value }))
+                  }
+                  placeholder="Optional"
+                />
+              </label>
+
+              <label className="admin-field">
+                Fulfillment method
+                <select
+                  disabled={!canSave}
+                  value={form.fulfillment_method}
+                  onChange={(event) =>
+                    setForm((current) => ({
+                      ...current,
+                      fulfillment_method: event.target.value as FulfillmentMethod
+                    }))
+                  }
+                >
+                  <option value="pickup">Pickup</option>
+                  {editingOrder?.fulfillment_method === "delivery" ? (
+                    <option value="delivery">Delivery</option>
+                  ) : null}
+                </select>
+              </label>
+            </div>
+
+            <div className="order-line-editor">
+              {form.items.map((item, index) => (
+                <div className="order-line-row" key={item.key}>
+                  <label className="admin-field">
+                    Item {index + 1}
+                    <select
+                      disabled={!canSave}
+                      value={item.product_id}
+                      onChange={(event) => updateLine(item.key, { product_id: event.target.value })}
+                      required
+                    >
+                      {products.map((product) => (
+                        <option key={product.id} value={product.id}>
+                          {product.name} · {currencyFromCents(product.price_cents)} (
+                          {product.stock_quantity} left)
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="admin-field">
+                    Qty
+                    <input
+                      disabled={!canSave}
+                      min="1"
+                      step="1"
+                      type="number"
+                      value={item.quantity}
+                      onChange={(event) => updateLine(item.key, { quantity: event.target.value })}
+                      required
+                    />
+                  </label>
+
+                  <button
+                    className="outline-button"
+                    disabled={!canSave || form.items.length === 1}
+                    onClick={() => removeLine(item.key)}
+                    type="button"
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="order-form-footer">
+              <button
+                className="outline-button"
                 disabled={!canSave}
-                value={form.fulfillment_method}
-                onChange={(event) =>
+                onClick={() =>
                   setForm((current) => ({
                     ...current,
-                    fulfillment_method: event.target.value as FulfillmentMethod
+                    items: [
+                      ...current.items,
+                      newOrderLine(products[0]?.id ? String(products[0].id) : "")
+                    ]
                   }))
                 }
+                type="button"
               >
-                <option value="pickup">Pickup</option>
-                <option value="delivery">Delivery</option>
-              </select>
-            </label>
-          </div>
+                Add Item
+              </button>
+              <strong>{currencyFromCents(previewSubtotal)}</strong>
+            </div>
 
-          <div className="order-line-editor">
-            {form.items.map((item, index) => (
-              <div className="order-line-row" key={item.key}>
-                <label className="admin-field">
-                  Item {index + 1}
-                  <select
-                    disabled={!canSave}
-                    value={item.product_id}
-                    onChange={(event) => updateLine(item.key, { product_id: event.target.value })}
-                    required
-                  >
-                    {products.map((product) => (
-                      <option key={product.id} value={product.id}>
-                        {product.name} · {currencyFromCents(product.price_cents)} (
-                        {product.stock_quantity} left)
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label className="admin-field">
-                  Qty
-                  <input
-                    disabled={!canSave}
-                    min="1"
-                    step="1"
-                    type="number"
-                    value={item.quantity}
-                    onChange={(event) => updateLine(item.key, { quantity: event.target.value })}
-                    required
-                  />
-                </label>
-
-                <button
-                  className="outline-button"
-                  disabled={!canSave || form.items.length === 1}
-                  onClick={() => removeLine(item.key)}
-                  type="button"
-                >
-                  Remove
-                </button>
-              </div>
-            ))}
-          </div>
-
-          <div className="order-form-footer">
-            <button
-              className="outline-button"
-              disabled={!canSave}
-              onClick={() =>
-                setForm((current) => ({
-                  ...current,
-                  items: [
-                    ...current.items,
-                    newOrderLine(products[0]?.id ? String(products[0].id) : "")
-                  ]
-                }))
-              }
-              type="button"
-            >
-              Add Item
-            </button>
-            <strong>{currencyFromCents(previewSubtotal)}</strong>
-          </div>
-
-          <div className="form-actions split-actions record-form-actions-sticky">
-            <button className="solid-button" disabled={!canSave || isSaving} type="submit">
-              {isSaving ? "Saving..." : editingOrderId === null ? "Create Order" : "Save Order"}
-            </button>
-            <button
-              className="outline-button"
-              disabled={isSaving}
-              onClick={resetForm}
-              type="button"
-            >
-              Cancel
-            </button>
-          </div>
-        </form>
+            <div className="form-actions split-actions record-form-actions-sticky">
+              <button className="solid-button" disabled={!canSave || isSaving} type="submit">
+                {isSaving ? "Saving..." : editingOrderId === null ? "Create Order" : "Save Order"}
+              </button>
+              <button
+                className="outline-button"
+                disabled={isSaving}
+                onClick={resetForm}
+                type="button"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        ) : null}
       </RecordModal>
 
       <RecordModal
@@ -772,8 +863,8 @@ export function OrderControlPanel({
         isBusy={Boolean(fulfillmentOrder && savingFulfillmentId === fulfillmentOrder.id)}
         isOpen={Boolean(fulfillmentOrder)}
         onClose={closeFulfillmentEditor}
-        statusLabel={canUpdate ? "Writable" : "Read only"}
-        statusTone={canUpdate ? "live" : undefined}
+        statusLabel={canAdvanceFulfillment ? "Writable" : "Read only"}
+        statusTone={canAdvanceFulfillment ? "live" : undefined}
         title="Advance fulfillment"
       >
         {fulfillmentOrder ? (
@@ -790,7 +881,7 @@ export function OrderControlPanel({
             <label className="admin-field">
               Move to
               <select
-                disabled={!canUpdate}
+                disabled={!canAdvanceFulfillment}
                 value={fulfillmentDraft.to_status}
                 onChange={(event) =>
                   setFulfillmentDraft((current) => ({
@@ -810,7 +901,7 @@ export function OrderControlPanel({
             <label className="admin-field">
               Note
               <textarea
-                disabled={!canUpdate}
+                disabled={!canAdvanceFulfillment}
                 onChange={(event) =>
                   setFulfillmentDraft((current) => ({ ...current, note: event.target.value }))
                 }
@@ -824,7 +915,7 @@ export function OrderControlPanel({
               <button
                 className="solid-button"
                 disabled={
-                  !canUpdate ||
+                  !canAdvanceFulfillment ||
                   fulfillmentNextStatuses.length === 0 ||
                   savingFulfillmentId === fulfillmentOrder.id
                 }

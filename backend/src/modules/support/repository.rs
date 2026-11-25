@@ -2,22 +2,25 @@ use anyhow::Result;
 use sqlx::PgPool;
 
 use super::model::{SupportConversation, SupportIdentity, SupportInboxItem, SupportMessage};
+use crate::db::GuestSupportMessageInsert;
 
-pub async fn create_support_conversation(
+pub async fn create_support_conversation_with_rate_limit(
     pool: &PgPool,
     guest_name: &str,
     guest_email: &str,
     customer_account_id: Option<i32>,
     body: &str,
     token: &str,
-) -> Result<(SupportConversation, SupportMessage)> {
-    crate::db::create_support_conversation(
+    max_per_email_10_minutes: i64,
+) -> Result<Option<(SupportConversation, SupportMessage)>> {
+    crate::db::create_support_conversation_with_rate_limit(
         pool,
         guest_name,
         guest_email,
         customer_account_id,
         body,
         token,
+        max_per_email_10_minutes,
     )
     .await
 }
@@ -45,26 +48,19 @@ pub async fn fetch_support_messages(
     crate::db::fetch_support_messages(pool, conversation_id, after_id, limit).await
 }
 
-pub async fn count_recent_support_conversations_for_guest_email(
-    pool: &PgPool,
-    guest_email: &str,
-) -> Result<i64> {
-    crate::db::count_recent_support_conversations_for_guest_email(pool, guest_email).await
-}
-
-pub async fn count_recent_guest_support_messages(
-    pool: &PgPool,
-    conversation_id: i32,
-) -> Result<i64> {
-    crate::db::count_recent_guest_support_messages(pool, conversation_id).await
-}
-
-pub async fn insert_guest_support_message(
+pub async fn insert_guest_support_message_with_rate_limit(
     pool: &PgPool,
     conversation_id: i32,
     body: &str,
-) -> Result<Option<SupportMessage>> {
-    crate::db::insert_guest_support_message(pool, conversation_id, body).await
+    max_per_minute: i64,
+) -> Result<GuestSupportMessageInsert> {
+    crate::db::insert_guest_support_message_with_rate_limit(
+        pool,
+        conversation_id,
+        body,
+        max_per_minute,
+    )
+    .await
 }
 
 pub async fn insert_admin_support_message(
@@ -84,9 +80,10 @@ pub async fn fetch_support_inbox(
     pool: &PgPool,
     status: Option<&str>,
     before: Option<i32>,
+    before_ts: Option<&str>,
     limit: i64,
 ) -> Result<Vec<SupportInboxItem>> {
-    crate::db::fetch_support_inbox(pool, status, before, limit).await
+    crate::db::fetch_support_inbox(pool, status, before, before_ts, limit).await
 }
 
 pub async fn active_admin_user_exists(pool: &PgPool, admin_user_id: i32) -> Result<bool> {

@@ -19,11 +19,27 @@ function matchesQuery(product: Product, params: StorefrontQueryParams): boolean 
     return false;
   }
 
+  if (
+    params.categories &&
+    params.categories.length > 0 &&
+    !params.categories.includes(product.category_slug)
+  ) {
+    return false;
+  }
+
   if (isValidPriceCents(params.minPriceCents) && product.price_cents < params.minPriceCents) {
     return false;
   }
 
   if (isValidPriceCents(params.maxPriceCents) && product.price_cents > params.maxPriceCents) {
+    return false;
+  }
+
+  if (params.inStockOnly !== false && product.stock_quantity <= 0) {
+    return false;
+  }
+
+  if (params.onSaleOnly && !product.badge.toLowerCase().includes("sale")) {
     return false;
   }
 
@@ -60,6 +76,10 @@ function buildQueryString(params?: StorefrontQueryParams): string {
     search.set("category", params.category);
   }
 
+  if (params.categories && params.categories.length > 0) {
+    search.set("categories", params.categories.join(","));
+  }
+
   if (isValidPriceCents(params.minPriceCents)) {
     search.set("min_price_cents", String(params.minPriceCents));
   }
@@ -80,8 +100,8 @@ function buildQueryString(params?: StorefrontQueryParams): string {
     search.set("offset", String(params.offset));
   }
 
-  if (params.inStockOnly) {
-    search.set("in_stock_only", "true");
+  if (params.inStockOnly !== undefined) {
+    search.set("in_stock_only", params.inStockOnly ? "true" : "false");
   }
 
   if (params.onSaleOnly) {

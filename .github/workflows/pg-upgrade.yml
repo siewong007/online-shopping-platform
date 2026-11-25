@@ -44,11 +44,22 @@ jobs:
     name: Confirm intent
     runs-on: ubuntu-latest
     steps:
-      - name: Check confirmation phrase
+      - name: Check confirmation phrase and tag format
+        env:
+          CONFIRM_PHRASE: ${{ inputs.confirm }}
+          FROM_TAG: ${{ inputs.from_tag }}
+          TARGET_TAG: ${{ inputs.target_tag }}
         run: |
           set -euo pipefail
-          [[ "${{ inputs.confirm }}" == "UPGRADE POSTGRES" ]] \
+          [[ "$CONFIRM_PHRASE" == "UPGRADE POSTGRES" ]] \
             || { echo 'Confirmation must be exactly: UPGRADE POSTGRES' >&2; exit 1; }
+          tag_re='^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+          [[ "$FROM_TAG" =~ $tag_re ]] \
+            || { echo "Invalid from_tag: $FROM_TAG" >&2; exit 1; }
+          [[ "$TARGET_TAG" =~ $tag_re ]] \
+            || { echo "Invalid target_tag: $TARGET_TAG" >&2; exit 1; }
+          [[ "$FROM_TAG" != "$TARGET_TAG" ]] \
+            || { echo "from_tag and target_tag must differ: $TARGET_TAG" >&2; exit 1; }
 
   preflight:
     name: Dry-run preflight on the VPS
@@ -74,8 +85,12 @@ jobs:
 
       - name: Read-only preflight (DRY_RUN)
         shell: bash
+        env:
+          TARGET_TAG: ${{ inputs.target_tag }}
         run: |
           set -euo pipefail
+          [[ "$TARGET_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] \
+            || { echo "Invalid target_tag: $TARGET_TAG" >&2; exit 1; }
           ssh \
             -i "$RUNNER_TEMP/vps-key" \
             -p "$VPS_PORT" \
@@ -85,9 +100,12 @@ jobs:
             -o StrictHostKeyChecking=yes \
             -o "UserKnownHostsFile=$RUNNER_TEMP/vps-known-hosts" \
             "$VPS_USER@$VPS_HOST" \
-            "set -euo pipefail
-             release=\"/opt/online-shopping/releases/\$(cat /opt/online-shopping/current-tag)\"
-             sudo DRY_RUN=1 bash \"\$release/upgrade-postgres-cluster.sh\" '${{ inputs.target_tag }}'"
+            bash -s -- "$TARGET_TAG" <<'REMOTE_EOF'
+          set -euo pipefail
+          target_tag="$1"
+          release="/opt/online-shopping/releases/$(cat /opt/online-shopping/current-tag)"
+          sudo DRY_RUN=1 bash "$release/upgrade-postgres-cluster.sh" "$target_tag"
+          REMOTE_EOF
 
   upgrade:
     name: Upgrade cluster (brief downtime)
@@ -111,8 +129,12 @@ jobs:
 
       - name: Run the upgrade with automatic rollback
         shell: bash
+        env:
+          TARGET_TAG: ${{ inputs.target_tag }}
         run: |
           set -euo pipefail
+          [[ "$TARGET_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] \
+            || { echo "Invalid target_tag: $TARGET_TAG" >&2; exit 1; }
           ssh \
             -i "$RUNNER_TEMP/vps-key" \
             -p "$VPS_PORT" \
@@ -122,9 +144,12 @@ jobs:
             -o StrictHostKeyChecking=yes \
             -o "UserKnownHostsFile=$RUNNER_TEMP/vps-known-hosts" \
             "$VPS_USER@$VPS_HOST" \
-            "set -euo pipefail
-             release=\"/opt/online-shopping/releases/\$(cat /opt/online-shopping/current-tag)\"
-             sudo bash \"\$release/upgrade-postgres-cluster.sh\" '${{ inputs.target_tag }}' --yes"
+            bash -s -- "$TARGET_TAG" <<'REMOTE_EOF'
+          set -euo pipefail
+          target_tag="$1"
+          release="/opt/online-shopping/releases/$(cat /opt/online-shopping/current-tag)"
+          sudo bash "$release/upgrade-postgres-cluster.sh" "$target_tag" --yes
+          REMOTE_EOF
 
   flip-pin:
     name: Flip the pinned tag in Git
@@ -137,46 +162,74 @@ jobs:
         with:
           ref: main
 
-      - name: Replace ${{ inputs.from_tag }} -> ${{ inputs.target_tag }}
+      - name: Flip production postgres tag pin
         id: flip
         shell: bash
+        env:
+          FROM_TAG: ${{ inputs.from_tag }}
+          TARGET_TAG: ${{ inputs.target_tag }}
         run: |
           set -euo pipefail
-          files="deploy/deploy.sh deploy/deploy-staging.sh deploy/docker-compose.prod.yml \
-            deploy/docker-compose.staging.yml docker-compose.yml \
+          tag_re='^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+          [[ "$FROM_TAG" =~ $tag_re && "$TARGET_TAG" =~ $tag_re ]] \
+            || { echo "Invalid Postgres tag inputs" >&2; exit 1; }
+          files="deploy/deploy.sh deploy/docker-compose.prod.yml \
+            docker-compose.yml \
             .github/workflows/ci.yml .github/workflows/pg-upgrade.yml \
             scripts/test-restore-atomicity.sh scripts/restore-proof.sh \
             scripts/test-restore-proof-negative.sh README.md CLAUDE.md"
           changed=0
+          updated_files=()
           for f in $files; do
             [[ -f "$f" ]] || continue
-            if grep -q "postgres:${{ inputs.from_tag }}" "$f"; then
-              sed -i "s/postgres:${{ inputs.from_tag }}/postgres:${{ inputs.target_tag }}/g" "$f"
+            if grep -Fq "postgres:${FROM_TAG}" "$f"; then
+              FILE="$f" FROM_TAG="$FROM_TAG" TARGET_TAG="$TARGET_TAG" python3 -c '
+          import os, pathlib
+          p = pathlib.Path(os.environ["FILE"])
+          src = "postgres:" + os.environ["FROM_TAG"]
+          dst = "postgres:" + os.environ["TARGET_TAG"]
+          p.write_text(p.read_text().replace(src, dst))
+          '
               changed=1
+              updated_files+=("$f")
             fi
           done
-          if [[ -f "backend/src/modules/health/controller.rs" ]] && grep -q 'postgres_target: "${{ inputs.from_tag }}"' backend/src/modules/health/controller.rs; then
-            sed -i 's/postgres_target: "${{ inputs.from_tag }}"/postgres_target: "${{ inputs.target_tag }}"/g' backend/src/modules/health/controller.rs
+          if [[ -f "backend/src/modules/health/controller.rs" ]] && grep -Fq "postgres_target: \"${FROM_TAG}\"" backend/src/modules/health/controller.rs; then
+            FROM_TAG="$FROM_TAG" TARGET_TAG="$TARGET_TAG" python3 -c '
+          import os, pathlib
+          p = pathlib.Path("backend/src/modules/health/controller.rs")
+          src = "postgres_target: \"" + os.environ["FROM_TAG"] + "\""
+          dst = "postgres_target: \"" + os.environ["TARGET_TAG"] + "\""
+          p.write_text(p.read_text().replace(src, dst))
+          '
             changed=1
+            updated_files+=("backend/src/modules/health/controller.rs")
           fi
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
+          echo "files=${updated_files[*]}" >> "$GITHUB_OUTPUT"
 
       - name: Commit and push the pin flip
         if: steps.flip.outputs.changed == '1'
         shell: bash
+        env:
+          TARGET_TAG: ${{ inputs.target_tag }}
+          CHANGED_FILES: ${{ steps.flip.outputs.files }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          git commit -m "chore(deploy): complete the Postgres ${{ inputs.target_tag }} move
+          read -r -a files_arr <<< "$CHANGED_FILES"
+          git add -- "${files_arr[@]}"
+          git commit -m "chore(deploy): complete the Postgres ${TARGET_TAG} move
 
           Automated follow-up to the pg-upgrade workflow: the live cluster now
-          runs ${{ inputs.target_tag }} (dump -> fresh initdb -> restore succeeded),
+          runs ${TARGET_TAG} (dump -> fresh initdb -> restore succeeded),
           so the repository pins the same tag. Reverts the temporary hold from
           f0016c6."
           git push origin main
 
       - name: Report
         if: steps.flip.outputs.changed == '0'
-        run: echo "Nothing to flip - Git already pins postgres:${{ inputs.target_tag }}."
+        env:
+          TARGET_TAG: ${{ inputs.target_tag }}
+        run: echo "Nothing to flip - Git already pins postgres:${TARGET_TAG}."

@@ -595,7 +595,9 @@ async fn customer_admin_and_support_tokens_cannot_cross_authentication_boundarie
     sqlx::query(
         "UPDATE support_sessions SET expires_at = now() - interval '1 second' WHERE token = $1",
     )
-    .bind(&support_token)
+    .bind(online_shopping_api::security::sha256_hex(
+        support_token.as_bytes(),
+    ))
     .execute(&pool)
     .await
     .expect("support session should expire");

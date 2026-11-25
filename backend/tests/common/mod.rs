@@ -25,7 +25,8 @@ pub fn app(pool: PgPool) -> Router {
     // which only runs in `public` mode. Mode-specific behavior is tested explicitly via
     // `with_payment_activation_mode` in the payment activation suites.
     routes::build_router(
-        AppState::with_payment_activation_mode(pool, PaymentActivationMode::Public),
+        AppState::with_payment_activation_mode(pool, PaymentActivationMode::Public)
+            .with_trust_proxy(true),
         HeaderValue::from_static("http://localhost:5173"),
     )
 }
@@ -34,6 +35,7 @@ pub fn app(pool: PgPool) -> Router {
 pub fn app_with_mfa(pool: PgPool) -> Router {
     routes::build_router(
         AppState::with_payment_activation_mode(pool, PaymentActivationMode::Public)
+            .with_trust_proxy(true)
             .with_mfa(MfaConfig::from_raw_key(TEST_MFA_KEY)),
         HeaderValue::from_static("http://localhost:5173"),
     )
@@ -42,11 +44,21 @@ pub fn app_with_mfa(pool: PgPool) -> Router {
 /// App state with Turnstile verification pointed at a stub siteverify server.
 pub fn app_with_turnstile(pool: PgPool, siteverify_url: &str) -> Router {
     routes::build_router(
-        AppState::with_payment_activation_mode(pool, PaymentActivationMode::Public).with_turnstile(
-            TurnstileConfig::resolve(Some("test-secret"), Some(siteverify_url)),
-        ),
+        AppState::with_payment_activation_mode(pool, PaymentActivationMode::Public)
+            .with_trust_proxy(true)
+            .with_turnstile(TurnstileConfig::resolve(
+                Some("test-secret"),
+                Some(siteverify_url),
+            )),
         HeaderValue::from_static("http://localhost:5173"),
     )
+}
+
+pub async fn publish_seed_products(pool: &PgPool) {
+    sqlx::query("UPDATE products SET featured = TRUE")
+        .execute(pool)
+        .await
+        .expect("seed products should publish");
 }
 
 pub async fn create_admin(pool: &PgPool, role_name: &str, username: &str, password: &str) {

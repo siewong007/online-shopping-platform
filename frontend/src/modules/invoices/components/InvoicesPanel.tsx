@@ -1,5 +1,6 @@
 import { type FormEvent, useMemo, useState } from "react";
 
+import { orderTotalCents } from "../../../app/adminHelpers";
 import { ConfirmModal } from "../../../shared/components/ConfirmModal";
 import { ManagementTable } from "../../../shared/components/ManagementTable";
 import {
@@ -99,6 +100,7 @@ const paymentFields: RecordFormField<PaymentDraft>[] = [
 ];
 
 type InvoicesPanelProps = {
+  allInvoices?: Invoice[];
   canCreate: boolean;
   canUpdate: boolean;
   hasMore: boolean;
@@ -111,9 +113,11 @@ type InvoicesPanelProps = {
   onExportAutoCountInvoices: (input: AutoCountExportInput) => Promise<void>;
   onLoadMore: () => void;
   onRecordInvoicePayment: (invoiceId: number, input: RecordInvoicePaymentInput) => Promise<Invoice>;
+  onSearchQueryChange?: (q: string) => void;
   onUpdateInvoiceBilling: (invoiceId: number, input: UpdateInvoiceBillingInput) => Promise<Invoice>;
   onVoidInvoice: (invoiceId: number) => Promise<Invoice>;
   orders: Order[];
+  searchQuery?: string;
   settings: SystemSetting[];
 };
 
@@ -138,6 +142,7 @@ function statusPillClass(status: InvoiceStatus): string {
 }
 
 export function InvoicesPanel({
+  allInvoices,
   canCreate,
   canUpdate,
   hasMore,
@@ -147,16 +152,20 @@ export function InvoicesPanel({
   onExportAutoCountInvoices,
   onLoadMore,
   onRecordInvoicePayment,
+  onSearchQueryChange,
   onUpdateInvoiceBilling,
   onVoidInvoice,
   orders,
+  searchQuery,
   settings
 }: InvoicesPanelProps) {
   const { notify, notifyError } = useNotifications();
   const uninvoicedOrders = useMemo(() => {
-    const invoicedOrderIds = new Set(invoices.map((invoice) => invoice.order_id));
-    return orders.filter((order) => !invoicedOrderIds.has(order.id));
-  }, [invoices, orders]);
+    const invoicedOrderIds = new Set((allInvoices ?? invoices).map((invoice) => invoice.order_id));
+    return orders.filter(
+      (order) => !invoicedOrderIds.has(order.id) && order.fulfillment_status !== "canceled"
+    );
+  }, [allInvoices, invoices, orders]);
 
   const [newInvoiceOrderId, setNewInvoiceOrderId] = useState(
     uninvoicedOrders[0] ? String(uninvoicedOrders[0].id) : ""
@@ -198,6 +207,16 @@ export function InvoicesPanel({
       : uninvoicedOrders.some((order) => String(order.id) === newInvoiceOrderId)
         ? newInvoiceOrderId
         : String(uninvoicedOrders[0].id);
+  const selectedNewInvoiceOrder =
+    uninvoicedOrders.find((order) => String(order.id) === selectedNewInvoiceOrderId) ?? null;
+
+  const [prevSelectedInvoiceOrderId, setPrevSelectedInvoiceOrderId] =
+    useState(selectedNewInvoiceOrderId);
+  if (prevSelectedInvoiceOrderId !== selectedNewInvoiceOrderId) {
+    setPrevSelectedInvoiceOrderId(selectedNewInvoiceOrderId);
+    const defaultDiscountCents = selectedNewInvoiceOrder?.discount_cents ?? 0;
+    setNewInvoiceDiscount((defaultDiscountCents / 100).toFixed(2));
+  }
 
   const billingInvoice =
     editingBillingInvoiceId === null
@@ -220,8 +239,13 @@ export function InvoicesPanel({
   const invoiceSearchText = (invoice: Invoice) =>
     `${invoice.invoice_number} #${invoice.order_id} ${invoice.billing_name} ${invoice.billing_email} ${invoice.buyer_tin ?? ""} ${invoice.status}`;
 
+  const effectiveInvoiceSearch = searchQuery ?? invoiceSearch;
   const searchedInvoiceCount = useMemo(() => {
-    const query = invoiceSearch.trim().toLocaleLowerCase();
+    if (onSearchQueryChange) {
+      return filteredInvoices.length;
+    }
+
+    const query = effectiveInvoiceSearch.trim().toLocaleLowerCase();
     if (!query) {
       return filteredInvoices.length;
     }
@@ -231,7 +255,7 @@ export function InvoicesPanel({
         .toLocaleLowerCase()
         .includes(query)
     ).length;
-  }, [filteredInvoices, invoiceSearch]);
+  }, [effectiveInvoiceSearch, filteredInvoices, onSearchQueryChange]);
 
   const openBillingModal = (invoice: Invoice) => {
     setEditingBillingInvoiceId(invoice.id);
@@ -276,7 +300,8 @@ export function InvoicesPanel({
     }
 
     const orderId = Number(selectedNewInvoiceOrderId);
-    const discountCents = Math.round(Number(newInvoiceDiscount) * 100);
+    const trimmedDiscount = newInvoiceDiscount.trim();
+    const discountCents = trimmedDiscount ? Math.round(Number(trimmedDiscount) * 100) : 0;
 
     if (!Number.isInteger(orderId) || orderId <= 0) {
       notify({
@@ -289,12 +314,23 @@ export function InvoicesPanel({
       return;
     }
 
+    if (!trimmedDiscount || !Number.isFinite(discountCents) || discountCents < 0) {
+      notify({
+        severity: "warning",
+        title: "Check the discount",
+        message: "Discount must be a valid amount zero or greater.",
+        scope: "invoices",
+        dedupeKey: "invoices:discount:validation"
+      });
+      return;
+    }
+
     setIsCreating(true);
 
     try {
+      const existingOrderDiscountCents = selectedNewInvoiceOrder?.discount_cents ?? 0;
       const invoice = await onCreateInvoiceFromOrder(orderId, {
-        discount_cents:
-          Number.isFinite(discountCents) && discountCents > 0 ? discountCents : undefined
+        discount_cents: discountCents !== existingOrderDiscountCents ? discountCents : undefined
       });
       setNewInvoiceDiscount("0.00");
       notify({
@@ -479,8 +515,12 @@ export function InvoicesPanel({
       return;
     }
 
-    const issuedFrom = exportDraft.issued_from ? `${exportDraft.issued_from}T00:00:00Z` : undefined;
-    const issuedTo = exportDraft.issued_to ? `${exportDraft.issued_to}T23:59:59Z` : undefined;
+    const issuedFrom = exportDraft.issued_from
+      ? `${exportDraft.issued_from}T00:00:00+08:00`
+      : undefined;
+    const issuedTo = exportDraft.issued_to
+      ? `${exportDraft.issued_to}T23:59:59.999+08:00`
+      : undefined;
 
     setIsExporting(true);
 
@@ -596,7 +636,7 @@ export function InvoicesPanel({
           <div className="management-action-stack">
             <button
               className="outline-button table-action"
-              disabled={!canUpdate || isBusy}
+              disabled={!canUpdate || isBusy || invoice.status === "void"}
               onClick={() => openBillingModal(invoice)}
               type="button"
             >
@@ -658,7 +698,11 @@ export function InvoicesPanel({
           </div>
 
           {uninvoicedOrders.length === 0 ? (
-            <p>Every order already has an invoice.</p>
+            <p>
+              {!canCreate && orders.length === 0
+                ? "Read-only invoice view. Order listing requires invoice creation or order read access."
+                : "Every order already has an invoice."}
+            </p>
           ) : (
             <form
               className="admin-form-grid sales-inline-form"
@@ -673,7 +717,8 @@ export function InvoicesPanel({
                 >
                   {uninvoicedOrders.map((order) => (
                     <option key={order.id} value={order.id}>
-                      #{order.id} {order.customer_name} - {currencyFromCents(order.subtotal_cents)}
+                      #{order.id} {order.customer_name} -{" "}
+                      {currencyFromCents(orderTotalCents(order))}
                     </option>
                   ))}
                 </select>
@@ -763,50 +808,54 @@ export function InvoicesPanel({
           <span className="status-pill">{invoices.length} loaded</span>
         </div>
 
-        {invoices.length === 0 ? (
-          <p>No invoices have been created yet.</p>
-        ) : (
-          <ManagementTable
-            columns={invoiceColumns}
-            emptyMessage="No invoices match the current filter."
-            filterSlot={
-              <div
-                className="management-filter-pills"
-                role="group"
-                aria-label="Filter by invoice status"
-              >
-                {invoiceStatusFilters.map((pill) => (
-                  <button
-                    aria-pressed={statusFilter === pill.key}
-                    className={
-                      statusFilter === pill.key
-                        ? "solid-button table-action"
-                        : "outline-button table-action"
-                    }
-                    key={pill.key}
-                    onClick={() => setStatusFilter(pill.key)}
-                    type="button"
-                  >
-                    {pill.label}
-                  </button>
-                ))}
-              </div>
-            }
-            getRowKey={(invoice) => invoice.id}
-            getSearchText={invoiceSearchText}
-            hasMore={hasMore}
-            initialSortDirection="desc"
-            initialSortKey="invoice_number"
-            isLoadingMore={isLoadingMore}
-            onLoadMore={onLoadMore}
-            onSearchChange={setInvoiceSearch}
-            rows={filteredInvoices}
-            searchPlaceholder="Search invoice #, order #, customer, or TIN..."
-            searchValue={invoiceSearch}
-            summaryText={`${searchedInvoiceCount} of ${invoices.length} ${invoices.length === 1 ? "invoice" : "invoices"}`}
-            tableLabel="Invoice management table"
-          />
-        )}
+        <ManagementTable
+          columns={invoiceColumns}
+          emptyMessage={
+            invoices.length === 0
+              ? "No invoices have been created yet."
+              : "No invoices match the current filter."
+          }
+          filterSlot={
+            <div
+              className="management-filter-pills"
+              role="group"
+              aria-label="Filter by invoice status"
+            >
+              {invoiceStatusFilters.map((pill) => (
+                <button
+                  aria-pressed={statusFilter === pill.key}
+                  className={
+                    statusFilter === pill.key
+                      ? "solid-button table-action"
+                      : "outline-button table-action"
+                  }
+                  key={pill.key}
+                  onClick={() => setStatusFilter(pill.key)}
+                  type="button"
+                >
+                  {pill.label}
+                </button>
+              ))}
+            </div>
+          }
+          getRowKey={(invoice) => invoice.id}
+          getSearchText={invoiceSearchText}
+          hasMore={hasMore}
+          initialSortDirection="desc"
+          initialSortKey="invoice_number"
+          isLoadingMore={isLoadingMore}
+          onLoadMore={onLoadMore}
+          onSearchChange={(next) => {
+            setInvoiceSearch(next);
+            onSearchQueryChange?.(next);
+          }}
+          rows={filteredInvoices}
+          searchPlaceholder="Search invoice #, order #, customer, or TIN..."
+          searchValue={searchQuery ?? invoiceSearch}
+          serverFiltered={Boolean(onSearchQueryChange)}
+          summaryText={`${searchedInvoiceCount} of ${invoices.length} ${invoices.length === 1 ? "invoice" : "invoices"}`}
+          tableLabel="Invoice management table"
+        />
       </article>
 
       <div className="no-print">
@@ -940,14 +989,16 @@ export function InvoicesPanel({
               </tr>
             </thead>
             <tbody>
-              {printingInvoice.line_items.map((item) => (
-                <tr key={item.product_id}>
-                  <td>{item.product_name}</td>
-                  <td>{item.quantity}</td>
-                  <td>{currencyFromCents(item.unit_price_cents)}</td>
-                  <td>{currencyFromCents(item.unit_price_cents * item.quantity)}</td>
-                </tr>
-              ))}
+              {printingInvoice.line_items
+                .filter((item) => item.product_id !== 0)
+                .map((item) => (
+                  <tr key={item.product_id}>
+                    <td>{item.product_name}</td>
+                    <td>{item.quantity}</td>
+                    <td>{currencyFromCents(item.unit_price_cents)}</td>
+                    <td>{currencyFromCents(item.unit_price_cents * item.quantity)}</td>
+                  </tr>
+                ))}
             </tbody>
           </table>
 
@@ -963,6 +1014,10 @@ export function InvoicesPanel({
             <div>
               <span>Tax</span>
               <strong>{currencyFromCents(printingInvoice.tax_cents)}</strong>
+            </div>
+            <div>
+              <span>Shipping</span>
+              <strong>{currencyFromCents(printingInvoice.shipping_cents ?? 0)}</strong>
             </div>
             <div>
               <span>Total</span>

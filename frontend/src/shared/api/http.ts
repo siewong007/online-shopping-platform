@@ -59,6 +59,7 @@ let authToken = readStoredToken(AUTH_TOKEN_STORAGE_KEY);
 let customerAuthToken = readStoredToken(CUSTOMER_TOKEN_STORAGE_KEY);
 let supportAuthToken = readStoredToken(SUPPORT_TOKEN_STORAGE_KEY);
 let onUnauthorized: (() => void) | null = null;
+const customerUnauthorizedListeners = new Set<() => void>();
 let onApiUnavailable: (() => void) | null = null;
 
 function readStoredToken(key: string): string | null {
@@ -308,6 +309,13 @@ export function setOnUnauthorized(callback: (() => void) | null): void {
   onUnauthorized = callback;
 }
 
+export function subscribeCustomerUnauthorized(callback: () => void): () => void {
+  customerUnauthorizedListeners.add(callback);
+  return () => {
+    customerUnauthorizedListeners.delete(callback);
+  };
+}
+
 export function setOnApiUnavailable(callback: (() => void) | null): void {
   onApiUnavailable = callback;
 }
@@ -316,7 +324,12 @@ function handleUnauthorized(response: Response, scope: AuthScope): void {
   if (response.status !== 401) return;
 
   if (scope === "admin") onUnauthorized?.();
-  if (scope === "customer") setCustomerAuthToken(null);
+  if (scope === "customer") {
+    setCustomerAuthToken(null);
+    for (const listener of customerUnauthorizedListeners) {
+      listener();
+    }
+  }
 }
 
 export async function fetchJson<T>(

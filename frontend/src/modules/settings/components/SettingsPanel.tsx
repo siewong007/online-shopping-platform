@@ -12,6 +12,7 @@ type SettingsPanelProps = {
 
 const categoryLabels: Record<string, string> = {
   general: "General",
+  inventory: "Inventory",
   sales: "Sales",
   invoicing: "Invoicing",
   shipping: "Shipping"
@@ -92,8 +93,14 @@ function validateSettingValue(setting: SystemSetting, value: string): string | n
       }
       return null;
     default:
-      if (setting.value_type === "int" && !Number.isInteger(Number(value))) {
-        return `${setting.key} must be a whole number.`;
+      if (setting.value_type === "int") {
+        const parsed = Number(value);
+        if (!Number.isInteger(parsed)) {
+          return `${setting.key} must be a whole number.`;
+        }
+        if (setting.category === "inventory" && parsed < 0) {
+          return `${setting.key} must be zero or greater.`;
+        }
       }
       return null;
   }
@@ -103,6 +110,29 @@ export function SettingsPanel({ canUpdate, onUpdateSetting, settings }: Settings
   const { notify, notifyError } = useNotifications();
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [savingKey, setSavingKey] = useState<string | null>(null);
+  const [prevSettings, setPrevSettings] = useState(settings);
+  if (prevSettings !== settings) {
+    setPrevSettings(settings);
+    const prevValueByKey = new Map(prevSettings.map((item) => [item.key, item.value]));
+    setDrafts((current) => {
+      let changed = false;
+      const next: Record<string, string> = {};
+      for (const [key, draftValue] of Object.entries(current)) {
+        const latestSetting = settings.find((item) => item.key === key);
+        const prevValue = prevValueByKey.get(key);
+        if (
+          latestSetting &&
+          latestSetting.value === prevValue &&
+          draftValue !== latestSetting.value
+        ) {
+          next[key] = draftValue;
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+  }
   const grouped = groupedByCategory(settings);
 
   const draftFor = (setting: SystemSetting) => drafts[setting.key] ?? setting.value;
@@ -138,7 +168,11 @@ export function SettingsPanel({ canUpdate, onUpdateSetting, settings }: Settings
 
     try {
       const updated = await onUpdateSetting(setting.key, { value });
-      setDrafts((current) => ({ ...current, [updated.key]: updated.value }));
+      setDrafts((current) => {
+        const next = { ...current };
+        delete next[updated.key];
+        return next;
+      });
       notify({
         severity: "success",
         title: "Setting updated",
@@ -212,7 +246,11 @@ export function SettingsPanel({ canUpdate, onUpdateSetting, settings }: Settings
                       ) : (
                         <input
                           disabled={!canUpdate}
-                          min={setting.key.endsWith("_cents") ? 0 : undefined}
+                          min={
+                            setting.key.endsWith("_cents") || setting.category === "inventory"
+                              ? 0
+                              : undefined
+                          }
                           onChange={(event) =>
                             setDrafts((current) => ({
                               ...current,

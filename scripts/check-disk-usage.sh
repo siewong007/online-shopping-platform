@@ -48,10 +48,17 @@ emit() { printf '[online-shopping-disk-usage] %s\n' "$*"; }
 if [[ -z "$DISK_HOOK" && -r "$DISK_APP_DIR/backup.env" ]]; then
   # The strict parser is a release component installed next to this script.
   # shellcheck disable=SC1090,SC1091
-  if source "$(dirname "${BASH_SOURCE[0]}")/backup-env-parser.sh" 2>/dev/null \
+  if ( source "$(dirname "${BASH_SOURCE[0]}")/backup-env-parser.sh" 2>/dev/null \
+    || source "$DISK_APP_DIR/backup-env-parser.sh" 2>/dev/null \
+    || source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)/deploy/backup-env-parser.sh" 2>/dev/null ) \
     && command -v parse_backup_env >/dev/null 2>&1; then
-    parse_backup_env "$DISK_APP_DIR/backup.env" 2>/dev/null || true
-    DISK_HOOK="${BACKUP_NOTIFY_HOOK:-}"
+    BACKUP_NOTIFY_HOOK=""
+    if parse_backup_env "$DISK_APP_DIR/backup.env" enforce_perms; then
+      DISK_HOOK="${BACKUP_NOTIFY_HOOK:-}"
+    else
+      emit "ERROR: refusing to load insecure or malformed $DISK_APP_DIR/backup.env"
+      exit 1
+    fi
   fi
 fi
 
@@ -96,6 +103,18 @@ if (( usage >= THRESHOLD )); then
   if (( fresh_alert )); then
     emit "ALERT: disk usage ${usage}% on $DISK_TARGET is at/above threshold ${THRESHOLD}%"
     if [[ -n "$DISK_HOOK" ]]; then
+      if [[ "$DISK_HOOK" != /* ]]; then
+        emit "check-disk-usage: BACKUP_NOTIFY_HOOK must be an absolute path: $DISK_HOOK" >&2
+        exit 1
+      fi
+      hook_mode=$(stat -c %a "$DISK_HOOK" 2>/dev/null || stat -f %OLp "$DISK_HOOK" 2>/dev/null || true)
+      hook_owner=$(stat -c %u "$DISK_HOOK" 2>/dev/null || stat -f %u "$DISK_HOOK" 2>/dev/null || true)
+      if [[ ! -f "$DISK_HOOK" || -L "$DISK_HOOK" || -z "$hook_mode" ]] \
+        || (( (8#$hook_mode & 8#22) != 0 )) \
+        || { [[ $EUID -eq 0 ]] && [[ "$hook_owner" != "0" ]]; }; then
+        emit "check-disk-usage: refusing to execute unsafe BACKUP_NOTIFY_HOOK: $DISK_HOOK" >&2
+        exit 1
+      fi
       if [[ -x "$DISK_HOOK" ]]; then
         "$DISK_HOOK" disk_usage_high "$DISK_TARGET" "$usage" \
           || { emit "check-disk-usage: BACKUP_NOTIFY_HOOK exited nonzero: $DISK_HOOK" >&2; exit 1; }

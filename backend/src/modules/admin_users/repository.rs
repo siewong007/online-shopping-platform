@@ -18,14 +18,23 @@ pub async fn fetch_role(pool: &PgPool, role_id: i32) -> Result<Role> {
     crate::db::fetch_role(pool, role_id).await
 }
 
-pub async fn create_admin_user(
+pub async fn create_admin_user_as_actor(
     pool: &PgPool,
     username: &str,
     display_name: &str,
     password_hash: &str,
     role_id: i32,
+    actor_user_id: i32,
 ) -> Result<AdminUser> {
-    crate::db::create_admin_user(pool, username, display_name, password_hash, role_id).await
+    crate::db::create_admin_user_as_actor(
+        pool,
+        username,
+        display_name,
+        password_hash,
+        role_id,
+        actor_user_id,
+    )
+    .await
 }
 
 pub async fn update_admin_user_profile(
@@ -48,12 +57,12 @@ pub async fn set_admin_user_active(
     crate::db::set_admin_user_active(pool, admin_user_id, is_active, actor_user_id).await
 }
 
-pub async fn update_admin_user_password(
+pub async fn change_own_password_tx(
     pool: &PgPool,
     admin_user_id: i32,
     password_hash: &str,
 ) -> Result<()> {
-    crate::db::update_admin_user_password(pool, admin_user_id, password_hash).await
+    crate::db::change_own_password_tx(pool, admin_user_id, password_hash).await
 }
 
 pub async fn reset_admin_user_password(

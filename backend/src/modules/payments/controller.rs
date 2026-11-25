@@ -107,12 +107,16 @@ pub async fn checkout_with_gateway(
     let (gateway, approval) =
         activation::authorize_checkout(&state, &headers, gateway::configured_gateway()).await?;
 
-    let customer_account_id = identity.map(|identity| identity.customer_account_id);
+    let (customer_account_id, customer_account_email) = match identity {
+        Some(identity) => (Some(identity.customer_account_id), Some(identity.email)),
+        None => (None, None),
+    };
     let checkout = service::start_gateway_checkout(
         &state.pool,
         gateway.as_ref(),
         &input,
         customer_account_id,
+        customer_account_email.as_deref(),
         &approval,
         Some(&state.emailer),
     )

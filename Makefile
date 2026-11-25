@@ -4,7 +4,31 @@ db:
 	docker compose up -d db
 
 migrate:
-	for migration in backend/migrations/*.sql; do psql postgres://project_depot:project_depot@localhost:5433/project_depot -f "$$migration"; done
+	@bash -euo pipefail -c ' \
+	  DB="postgres://project_depot:project_depot@localhost:5433/project_depot"; \
+	  psql "$$DB" -v ON_ERROR_STOP=1 -c "CREATE TABLE IF NOT EXISTS app_schema_migrations (version INTEGER PRIMARY KEY, filename TEXT NOT NULL UNIQUE, checksum TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now());"; \
+	  mig_count=$$(psql "$$DB" -At -v ON_ERROR_STOP=1 -c "SELECT COUNT(*) FROM app_schema_migrations"); \
+	  has_existing=$$(psql "$$DB" -At -v ON_ERROR_STOP=1 -c "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = '\''public'\'' AND table_name = '\''categories'\'')"); \
+	  if [[ "$$mig_count" == "0" && "$$has_existing" == "t" ]]; then \
+	    echo "ERROR: database already has tables but app_schema_migrations is empty; refusing to replay 0001." >&2; \
+	    exit 1; \
+	  fi; \
+	  for migration in backend/migrations/[0-9][0-9][0-9][0-9]_*.sql; do \
+	    filename=$$(basename "$$migration"); \
+	    version=$$((10#$${filename%%_*})); \
+	    applied=$$(psql "$$DB" -At -v ON_ERROR_STOP=1 -c "SELECT 1 FROM app_schema_migrations WHERE version = $$version LIMIT 1"); \
+	    if [[ "$$applied" == "1" ]]; then \
+	      echo "Skipping already applied $$filename"; \
+	      continue; \
+	    fi; \
+	    if command -v sha256sum >/dev/null 2>&1; then \
+	      checksum=$$(sha256sum "$$migration" | cut -d" " -f1); \
+	    else \
+	      checksum=$$(shasum -a 256 "$$migration" | cut -d" " -f1); \
+	    fi; \
+	    echo "Applying $$filename"; \
+	    { printf "BEGIN;\n"; cat "$$migration"; printf "\nINSERT INTO app_schema_migrations (version, filename, checksum) VALUES (%d, '\''%s'\'', '\''%s'\'');\nCOMMIT;\n" "$$version" "$$filename" "$$checksum"; } | psql "$$DB" -v ON_ERROR_STOP=1; \
+	  done'
 
 backend:
 	cd backend && cargo run

@@ -11,38 +11,50 @@ import {
   askPriceHref,
   formatWorklistPrice,
   isGenericPlaceholderImage,
+  localizeCategoryName,
   productStockState,
   PURCHASE_ENABLED
 } from "./helpers";
+import "./storefront.css";
 import { ListingProductMedia, ListingStockLine } from "./listing";
 import { ProductReviewsSection } from "./ProductReviewsSection";
 
 type ProductDetailViewProps = {
   activeJobName: string | null;
+  cartQuantitiesById?: Map<number, number>;
+  customerAuthVersion?: number;
   fallbackProduct: Product | null;
-  isCatalogueLoaded: boolean;
+  isCustomerSignedIn?: boolean;
   onAddToCart: (product: Product, quantity?: number) => void;
   onBack: () => void;
+  onNotFoundChange?: (isNotFound: boolean) => void;
+  onOpenAccount?: () => void;
   onOpenDepartment: (slug: string) => void;
   onProductLoaded?: (product: Product) => void;
+  onUpdateQuantity?: (productId: number, quantity: number) => void;
   onViewProduct: (productId: number) => void;
   productId: number | null;
-  storefront: StorefrontPayload;
+  storefront: StorefrontPayload | null;
 };
 
 export function ProductDetailView({
   activeJobName,
+  cartQuantitiesById,
+  customerAuthVersion = 0,
   fallbackProduct,
-  isCatalogueLoaded,
+  isCustomerSignedIn = false,
   onAddToCart,
   onBack,
+  onNotFoundChange,
+  onOpenAccount,
   onOpenDepartment,
   onProductLoaded,
+  onUpdateQuantity,
   onViewProduct,
   productId,
   storefront
 }: ProductDetailViewProps) {
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
   const [status, setStatus] = useState<"loading" | "loaded" | "not-found" | "error">(() =>
     productId == null ? "not-found" : "loading"
   );
@@ -113,14 +125,20 @@ export function ProductDetailView({
           return;
         }
 
-        if (!isCatalogueLoaded) return;
         setStatus(error instanceof ApiError && error.status === 404 ? "not-found" : "error");
       });
 
     return () => {
       cancelled = true;
     };
-  }, [fallbackProduct, isCatalogueLoaded, productId, retryVersion]);
+  }, [customerAuthVersion, fallbackProduct, productId, retryVersion]);
+
+  useEffect(() => {
+    onNotFoundChange?.(status === "not-found");
+    return () => {
+      onNotFoundChange?.(false);
+    };
+  }, [onNotFoundChange, status]);
 
   useEffect(() => {
     const actions = primaryActionsRef.current;
@@ -245,12 +263,19 @@ export function ProductDetailView({
   const { product } = payload;
   const stockState = productStockState(product);
   const showProductImage = !imageFailed && !isGenericPlaceholderImage(product.image_url);
-  const categoryName =
-    storefront.categories.find((category) => category.slug === product.category_slug)?.name ??
-    product.category_slug.replaceAll("-", " ");
-  const departmentProducts = storefront.products.filter(
+  const categories = storefront?.categories ?? [];
+  const storefrontProducts = storefront?.products ?? [];
+  const categoryCounts = storefront?.category_counts ?? [];
+  const matchedCategory = categories.find((category) => category.slug === product.category_slug);
+  const categoryName = matchedCategory
+    ? localizeCategoryName(matchedCategory, lang)
+    : product.category_slug.replaceAll("-", " ");
+  const departmentProducts = storefrontProducts.filter(
     (item) => item.category_slug === product.category_slug
   );
+  const departmentCount =
+    categoryCounts.find((category) => category.category_slug === product.category_slug)?.count ??
+    departmentProducts.length;
   const continuationProducts = departmentProducts
     .filter((item) => item.id !== product.id)
     .slice(0, 4);
@@ -270,8 +295,9 @@ export function ProductDetailView({
 
   const handleReviewCreated = (review: ProductReview) => {
     const nextReviews = [review, ...payload.reviews];
-    const nextCount = nextReviews.length;
-    const nextAvg = nextReviews.reduce((sum, item) => sum + item.rating, 0) / nextCount;
+    const nextCount = product.review_count + 1;
+    const prevAverage = product.avg_rating ?? 0;
+    const nextAvg = (prevAverage * product.review_count + review.rating) / nextCount;
     const updatedProduct: Product = {
       ...product,
       review_count: nextCount,
@@ -350,18 +376,15 @@ export function ProductDetailView({
 
   return (
     <main className={`pdp-shell${showCondensedActions ? " pdp-shell--condensed" : ""}`}>
-      {renderContextBar(
-        categoryName,
-        product.category_slug,
-        product.name,
-        departmentProducts.length
-      )}
+      {renderContextBar(categoryName, product.category_slug, product.name, departmentCount)}
 
       <section className="pdp-primary">
         <figure className="pdp-viewer">
           {showProductImage ? (
             <img
               className="pdp-viewer__image"
+              decoding="async"
+              fetchPriority="high"
               src={product.image_url}
               alt={product.name}
               onError={() => setImageFailed(true)}
@@ -423,12 +446,12 @@ export function ProductDetailView({
             <i aria-hidden="true" />
             {t("shop.detail.askWhatsapp")}
           </a>
-          {departmentProducts.length > 0 ? (
+          {departmentCount > 0 ? (
             <div className="pdp-buy__foot">
               <button onClick={() => onOpenDepartment(product.category_slug)} type="button">
                 ← {t("shop.detail.allDepartment", { department: categoryName })}
               </button>
-              <em>{t("shop.detail.productCount", { n: departmentProducts.length })}</em>
+              <em>{t("shop.detail.productCount", { n: departmentCount })}</em>
             </div>
           ) : null}
         </aside>
@@ -455,10 +478,13 @@ export function ProductDetailView({
 
       {!isFallbackDetail ? (
         <ProductReviewsSection
+          key={`${product.id}-${customerAuthVersion}`}
           alreadyReviewed={payload.already_reviewed}
           avgRating={product.avg_rating}
           canReview={payload.can_review}
+          isSignedIn={Boolean(isCustomerSignedIn)}
           onReviewCreated={handleReviewCreated}
+          onSignInToReview={onOpenAccount}
           productId={product.id}
           reviewCount={product.review_count}
           reviews={payload.reviews}
@@ -469,65 +495,92 @@ export function ProductDetailView({
         <section className="pdp-more" aria-labelledby="pdp-more-heading">
           <header>
             <h2 id="pdp-more-heading">{t("shop.detail.moreIn", { department: categoryName })}</h2>
-            <em>{t("shop.detail.departmentProductCount", { n: departmentProducts.length })}</em>
+            <em>{t("shop.detail.departmentProductCount", { n: departmentCount })}</em>
             <button onClick={() => onOpenDepartment(product.category_slug)} type="button">
               {t("shop.detail.allDepartment", { department: categoryName })} →
             </button>
           </header>
           <div className="shop-card-grid pdp-more__grid">
-            {continuationProducts.map((item) => (
-              <article className="shop-product-card" key={item.id}>
-                <ListingProductMedia product={item} onOpen={() => onViewProduct(item.id)} />
-                <div className="shop-product-card-body">
-                  <span className="shop-product-category">{categoryName}</span>
-                  <h3>
-                    <button
-                      aria-label={`${t("shop.product.view")}: ${item.name}`}
-                      className="shop-listing-name-link"
-                      onClick={() => onViewProduct(item.id)}
-                      type="button"
-                    >
-                      {item.name}
-                    </button>
-                  </h3>
-                  <div className="shop-product-card__commerce">
-                    <span className="shop-price">{formatWorklistPrice(item.price_cents)}</span>
-                    <ListingStockLine product={item} />
-                  </div>
-                  <div className="shop-product-card__actions">
-                    <button
-                      aria-label={`${t("shop.product.view")}: ${item.name}`}
-                      className="worklist-view-product"
-                      onClick={() => onViewProduct(item.id)}
-                      type="button"
-                    >
-                      {t("shop.product.view")} <span aria-hidden="true">→</span>
-                    </button>
-                    {PURCHASE_ENABLED ? (
+            {continuationProducts.map((item) => {
+              const inCartQty = cartQuantitiesById?.get(item.id) ?? 0;
+              return (
+                <article className="shop-product-card" key={item.id}>
+                  <ListingProductMedia product={item} onOpen={() => onViewProduct(item.id)} />
+                  <div className="shop-product-card-body">
+                    <span className="shop-product-category">{categoryName}</span>
+                    <h3>
                       <button
-                        aria-label={`${t("shop.product.add")}: ${item.name}`}
-                        className="shop-add-to-cart"
-                        disabled={productStockState(item) === "out"}
-                        onClick={() => onAddToCart(item)}
+                        aria-label={`${t("shop.product.view")}: ${item.name}`}
+                        className="shop-listing-name-link"
+                        onClick={() => onViewProduct(item.id)}
                         type="button"
                       >
-                        {t("shop.product.add")}
+                        {item.name}
                       </button>
-                    ) : (
-                      <a
-                        aria-label={`${t("shop.purchase.askPrice")}: ${item.name}`}
-                        className="shop-add-to-cart"
-                        href={askPriceHref(item.name)}
-                        rel="noopener"
-                        target="_blank"
+                    </h3>
+                    <div className="shop-product-card__commerce">
+                      <span className="shop-price">{formatWorklistPrice(item.price_cents)}</span>
+                      <ListingStockLine product={item} />
+                    </div>
+                    <div className="shop-product-card__actions">
+                      <button
+                        aria-label={`${t("shop.product.view")}: ${item.name}`}
+                        className="worklist-view-product"
+                        onClick={() => onViewProduct(item.id)}
+                        type="button"
                       >
-                        {t("shop.purchase.askPrice")}
-                      </a>
-                    )}
+                        {t("shop.product.view")} <span aria-hidden="true">→</span>
+                      </button>
+                      {PURCHASE_ENABLED ? (
+                        inCartQty > 0 && onUpdateQuantity ? (
+                          <div
+                            aria-label={t("shop.cart.inCart", { n: inCartQty })}
+                            className="shop-card-qty-stepper"
+                          >
+                            <button
+                              aria-label={t("shop.cart.dec")}
+                              onClick={() => onUpdateQuantity(item.id, inCartQty - 1)}
+                              type="button"
+                            >
+                              -
+                            </button>
+                            <span>{inCartQty}</span>
+                            <button
+                              aria-label={t("shop.cart.inc")}
+                              disabled={inCartQty >= item.stock_quantity}
+                              onClick={() => onUpdateQuantity(item.id, inCartQty + 1)}
+                              type="button"
+                            >
+                              +
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            aria-label={`${t("shop.product.add")}: ${item.name}`}
+                            className="shop-add-to-cart"
+                            disabled={productStockState(item) === "out"}
+                            onClick={() => onAddToCart(item)}
+                            type="button"
+                          >
+                            {t("shop.product.add")}
+                          </button>
+                        )
+                      ) : (
+                        <a
+                          aria-label={`${t("shop.purchase.askPrice")}: ${item.name}`}
+                          className="shop-add-to-cart"
+                          href={askPriceHref(item.name)}
+                          rel="noopener"
+                          target="_blank"
+                        >
+                          {t("shop.purchase.askPrice")}
+                        </a>
+                      )}
+                    </div>
                   </div>
-                </div>
-              </article>
-            ))}
+                </article>
+              );
+            })}
           </div>
         </section>
       ) : null}

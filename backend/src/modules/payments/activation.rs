@@ -448,7 +448,7 @@ mod tests {
                 .fetch_one(pool)
                 .await
                 .expect("seed product");
-        sqlx::query("UPDATE products SET price_cents = 1000, stock_quantity = 5 WHERE id = $1")
+        sqlx::query("UPDATE products SET price_cents = 1000, stock_quantity = 5, featured = TRUE WHERE id = $1")
             .bind(product_id)
             .execute(pool)
             .await
@@ -686,10 +686,17 @@ mod tests {
                 .await
                 .expect("valid authorization");
         let grant_id = approval.grant_id().expect("grant id");
-        let checkout =
-            service::start_gateway_checkout(&pool, gateway.as_ref(), &input, None, &approval, None)
-                .await
-                .expect("checkout proceeds once admitted");
+        let checkout = service::start_gateway_checkout(
+            &pool,
+            gateway.as_ref(),
+            &input,
+            None,
+            None,
+            &approval,
+            None,
+        )
+        .await
+        .expect("checkout proceeds once admitted");
         record_authorized_checkout(&pool, &approval, checkout.order.id).await;
 
         assert_eq!(starts.load(Ordering::SeqCst), 1);

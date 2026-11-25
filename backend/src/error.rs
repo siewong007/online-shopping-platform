@@ -9,6 +9,23 @@ pub fn map_query_error(context: &str, error: anyhow::Error) -> StatusCode {
 
 pub fn map_admin_error(error: anyhow::Error) -> HttpError {
     tracing::error!("admin mutation failed: {error:?}");
+    for cause in error.chain() {
+        if cause.is::<reqwest::Error>() {
+            return (
+                StatusCode::BAD_GATEWAY,
+                "Upstream payment service is temporarily unavailable.".to_string(),
+            );
+        }
+        if cause.is::<sqlx::Error>()
+            || cause.is::<std::io::Error>()
+            || cause.is::<tokio::task::JoinError>()
+        {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Unable to process this request.".to_string(),
+            );
+        }
+    }
     (StatusCode::BAD_REQUEST, error.to_string())
 }
 

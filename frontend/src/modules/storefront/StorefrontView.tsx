@@ -1,13 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { useI18n } from "../../i18n/LanguageContext";
+import { acquireModalInert } from "../../shared/components/modalInert";
 import { JOB_LENSES } from "./jobLenses";
 import type { StorefrontSort } from "../../types";
+import "./storefront.css";
 
 import {
   askPriceHref,
   formatWorklistPrice,
+  localizeCategoryName,
   PRICE_PRESETS,
   priceInputToCents,
   productStockState,
@@ -28,6 +31,7 @@ import {
 
 export function StorefrontView({
   activeJobId,
+  cartQuantitiesById,
   filteredProducts,
   isLoadingMoreProducts,
   isRefetching,
@@ -37,25 +41,32 @@ export function StorefrontView({
   maxPriceCents,
   minPriceCents,
   onAddToCart,
+  onApplyVoucher,
   onChangeCategory,
   onChangeMaxPrice,
   onChangeMinPrice,
   onChangeSearch,
   onChangeSort,
+  onGrabPromotion,
   onReturnFocusComplete,
   onSelectJob,
+  onUpdateQuantity,
   onViewProduct,
+  publicOffers,
   returnFocusProductId,
   searchTerm,
   selectedCategory,
+  selectedPromotionId,
   sortOption,
   storefront,
+  voucherCode,
   inStockOnly,
   onSaleOnly,
   onChangeInStockOnly,
-  onChangeOnSaleOnly
+  onChangeOnSaleOnly,
+  onFiltersOpenChange
 }: StorefrontViewProps) {
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
   const [isFiltersOpen, setIsFiltersOpen] = useState(false);
   const [minPriceDraft, setMinPriceDraft] = useState(() =>
     minPriceCents == null ? "" : String(minPriceCents / 100)
@@ -99,18 +110,32 @@ export function StorefrontView({
     document.body.appendChild(filterHost);
     return () => filterHost.remove();
   }, [filterHost]);
-  const availableJobs = isShowingFallbackData
-    ? []
-    : JOB_LENSES.filter(
-        (job) =>
-          job.approvedForProduction &&
-          job.departmentSlugs.some((slug) =>
-            filteredProducts.some((product) => product.category_slug === slug)
-          )
-      );
+  const availableJobs = useMemo(
+    () =>
+      isShowingFallbackData
+        ? []
+        : JOB_LENSES.filter(
+            (job) =>
+              job.approvedForProduction &&
+              job.departmentSlugs.some((slug) =>
+                filteredProducts.some((product) => product.category_slug === slug)
+              )
+          ),
+    [filteredProducts, isShowingFallbackData]
+  );
   const activeJob = activeJobId
     ? (availableJobs.find((job) => job.id === activeJobId) ?? null)
     : null;
+
+  useEffect(() => {
+    onFiltersOpenChange?.(isFiltersOpen);
+  }, [isFiltersOpen, onFiltersOpenChange]);
+
+  useEffect(() => {
+    return () => {
+      onFiltersOpenChange?.(false);
+    };
+  }, [onFiltersOpenChange]);
 
   useEffect(() => {
     if (!isFiltersOpen) return;
@@ -126,6 +151,8 @@ export function StorefrontView({
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
         setIsFiltersOpen(false);
         return;
       }
@@ -158,20 +185,19 @@ export function StorefrontView({
     // screen reader's virtual cursor out of the page behind it — Tab alone only
     // traps the keyboard.
     const toggleButton = filtersToggleRef.current;
-    const appShell = document.querySelector<HTMLElement>(".app-shell");
-    appShell?.setAttribute("inert", "");
+    const releaseInert = acquireModalInert(filterHost);
 
     return () => {
       document.body.style.overflow = previousOverflow;
       document.removeEventListener("keydown", onKeyDown);
-      appShell?.removeAttribute("inert");
+      releaseInert();
       // Only restore focus when the toggle is still on the page; on unmount it
       // is gone and focusing it would steal focus from the next view.
       if (toggleButton?.isConnected) {
         toggleButton.focus();
       }
     };
-  }, [isFiltersOpen]);
+  }, [filterHost, isFiltersOpen]);
 
   const onReturnFocusCompleteRef = useRef(onReturnFocusComplete);
   useEffect(() => {
@@ -195,25 +221,43 @@ export function StorefrontView({
     return () => window.clearTimeout(timeout);
   }, [isRefetching, returnFocusProductId]);
 
-  const jobProducts = activeJob
-    ? filteredProducts.filter((product) =>
-        activeJob.departmentSlugs.includes(product.category_slug)
-      )
-    : filteredProducts;
-  // Filtering happens in the query now; everything returned is already a match.
-  const visibleProducts = jobProducts;
+  const visibleProducts = useMemo(
+    () =>
+      activeJob
+        ? filteredProducts.filter((product) =>
+            activeJob.departmentSlugs.includes(product.category_slug)
+          )
+        : filteredProducts,
+    [activeJob, filteredProducts]
+  );
   // Department counts come from the API and respect every filter except the department
   // itself, so they show where else the current search has results.
-  const countBySlug = new Map(
-    storefront.category_counts.map((entry) => [entry.category_slug, entry.count])
+  const countBySlug = useMemo(
+    () => new Map(storefront.category_counts.map((entry) => [entry.category_slug, entry.count])),
+    [storefront.category_counts]
   );
-  const departmentsWithStock = storefront.categories.filter(
-    (category) => category.slug === "all" || (countBySlug.get(category.slug) ?? 0) > 0
+  const departmentsWithStock = useMemo(
+    () =>
+      storefront.categories.filter(
+        (category) =>
+          category.slug === "all" ||
+          category.slug === selectedCategory ||
+          (countBySlug.get(category.slug) ?? 0) > 0
+      ),
+    [countBySlug, selectedCategory, storefront.categories]
   );
-  const departmentCount = new Set(visibleProducts.map((product) => product.category_slug)).size;
+  const departmentCount = useMemo(
+    () => new Set(visibleProducts.map((product) => product.category_slug)).size,
+    [visibleProducts]
+  );
+  const categoryBySlug = useMemo(
+    () => new Map(storefront.categories.map((category) => [category.slug, category])),
+    [storefront.categories]
+  );
   const activeFilterCount =
     Number(Boolean(searchTerm)) +
     Number(selectedCategory !== "all") +
+    Number(activeJob !== null) +
     Number(minPriceCents != null || maxPriceCents != null) +
     Number(onSaleOnly) +
     Number(inStockOnly);
@@ -224,6 +268,7 @@ export function StorefrontView({
   const clearAllFilters = () => {
     onChangeSearch("");
     onChangeCategory("all");
+    onSelectJob(null);
     onChangeMinPrice(null);
     onChangeMaxPrice(null);
     onChangeOnSaleOnly(false);
@@ -282,6 +327,63 @@ export function StorefrontView({
               </a>
             </div>
           ) : null}
+          {PURCHASE_ENABLED &&
+          publicOffers &&
+          (publicOffers.promotions.length > 0 || publicOffers.vouchers.length > 0) ? (
+            <section className="worklist-offers-strip" aria-label={t("shop.offers.heading")}>
+              <div className="worklist-offers-strip__head">
+                <strong>{t("shop.offers.heading")}</strong>
+                <span>{t("shop.offers.note")}</span>
+              </div>
+              <div className="worklist-offers-strip__items">
+                {publicOffers.promotions.map((promotion) => {
+                  const isActive = selectedPromotionId === promotion.id;
+                  return (
+                    <div
+                      className={`worklist-offer-pill${isActive ? " is-active" : ""}`}
+                      key={`promo-${promotion.id}`}
+                    >
+                      <div className="worklist-offer-pill__copy">
+                        <strong>{promotion.title}</strong>
+                        <span>{promotion.label}</span>
+                      </div>
+                      <button
+                        className="worklist-offer-pill__action"
+                        onClick={() => onGrabPromotion(promotion.id)}
+                        type="button"
+                      >
+                        {isActive ? t("shop.offers.applied") : t("shop.offers.grabPromo")}
+                      </button>
+                    </div>
+                  );
+                })}
+                {publicOffers.vouchers.map((voucher) => {
+                  const normalizedCurrent = voucherCode?.trim().toUpperCase() ?? "";
+                  const isActive = normalizedCurrent === voucher.code.trim().toUpperCase();
+                  return (
+                    <div
+                      className={`worklist-offer-pill${isActive ? " is-active" : ""}`}
+                      key={`voucher-${voucher.id}`}
+                    >
+                      <div className="worklist-offer-pill__copy">
+                        <code>{voucher.code}</code>
+                        <span>{voucher.title}</span>
+                      </div>
+                      {onApplyVoucher ? (
+                        <button
+                          className="worklist-offer-pill__action"
+                          onClick={() => onApplyVoucher(voucher.code)}
+                          type="button"
+                        >
+                          {isActive ? t("shop.offers.applied") : t("shop.offers.applyVoucher")}
+                        </button>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          ) : null}
           <div className="worklist-toolbar">
             <span className="worklist-toolbar__count" aria-live="polite">
               {activeJob
@@ -322,7 +424,7 @@ export function StorefrontView({
 
           {isFiltersOpen
             ? createPortal(
-                <>
+                <div className="worklist-filter-overlay" style={{ display: "contents" }}>
                   <button
                     aria-label={t("shop.filters.close")}
                     className="worklist-filter-backdrop"
@@ -377,7 +479,7 @@ export function StorefrontView({
                               onChange={() => onChangeCategory(category.slug)}
                               type="radio"
                             />
-                            <span>{category.name}</span>
+                            <span>{localizeCategoryName(category, lang)}</span>
                             {category.slug === "all" ? null : (
                               <span className="opt-count">
                                 {countBySlug.get(category.slug) ?? 0}
@@ -466,7 +568,7 @@ export function StorefrontView({
                       {t("shop.filters.clearAll")}
                     </button>
                   </aside>
-                </>,
+                </div>,
                 filterHost
               )
             : null}
@@ -489,16 +591,18 @@ export function StorefrontView({
               />
             ) : (
               <div className="shop-card-grid">
-                {visibleProducts.map((product) => {
-                  const categoryName =
-                    storefront.categories.find(
-                      (category) => category.slug === product.category_slug
-                    )?.name ?? product.category_slug;
+                {visibleProducts.map((product, index) => {
+                  const matchedCategory = categoryBySlug.get(product.category_slug);
+                  const categoryName = matchedCategory
+                    ? localizeCategoryName(matchedCategory, lang)
+                    : product.category_slug;
                   const stockState = productStockState(product);
+                  const inCartQty = cartQuantitiesById?.get(product.id) ?? 0;
 
                   return (
                     <article className="shop-product-card" key={product.id}>
                       <ListingProductMedia
+                        priority={index < 4}
                         product={product}
                         onOpen={() => onViewProduct(product.id)}
                       />
@@ -531,15 +635,39 @@ export function StorefrontView({
                             {t("shop.product.view")} <span aria-hidden="true">→</span>
                           </button>
                           {PURCHASE_ENABLED ? (
-                            <button
-                              aria-label={`${t("shop.product.add")}: ${product.name}`}
-                              className="shop-add-to-cart"
-                              disabled={stockState === "out"}
-                              onClick={() => onAddToCart(product)}
-                              type="button"
-                            >
-                              {t("shop.product.add")}
-                            </button>
+                            inCartQty > 0 && onUpdateQuantity ? (
+                              <div
+                                aria-label={t("shop.cart.inCart", { n: inCartQty })}
+                                className="shop-card-qty-stepper"
+                              >
+                                <button
+                                  aria-label={t("shop.cart.dec")}
+                                  onClick={() => onUpdateQuantity(product.id, inCartQty - 1)}
+                                  type="button"
+                                >
+                                  -
+                                </button>
+                                <span>{inCartQty}</span>
+                                <button
+                                  aria-label={t("shop.cart.inc")}
+                                  disabled={inCartQty >= product.stock_quantity}
+                                  onClick={() => onUpdateQuantity(product.id, inCartQty + 1)}
+                                  type="button"
+                                >
+                                  +
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                aria-label={`${t("shop.product.add")}: ${product.name}`}
+                                className="shop-add-to-cart"
+                                disabled={stockState === "out"}
+                                onClick={() => onAddToCart(product)}
+                                type="button"
+                              >
+                                {t("shop.product.add")}
+                              </button>
+                            )
                           ) : (
                             <a
                               aria-label={`${t("shop.purchase.askPrice")}: ${product.name}`}

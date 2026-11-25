@@ -38,5 +38,32 @@ pub async fn create_review(
     )
     .await
     .map(|review| (StatusCode::CREATED, Json(review)))
-    .map_err(error::map_admin_error)
+    .map_err(map_review_error)
+}
+
+fn map_review_error(err: anyhow::Error) -> error::HttpError {
+    if let Some(sqlx_err) = err.downcast_ref::<sqlx::Error>() {
+        if let sqlx::Error::Database(db_err) = sqlx_err
+            && db_err.code().as_deref() == Some("23505")
+        {
+            return (
+                StatusCode::CONFLICT,
+                "You've already reviewed this product.".to_string(),
+            );
+        }
+        tracing::error!(error = ?sqlx_err, "review operation failed");
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Unable to submit review right now.".to_string(),
+        );
+    }
+
+    let message = err.to_string();
+    if message.contains("already reviewed") {
+        (StatusCode::CONFLICT, message)
+    } else if message.contains("Only customers who have purchased") {
+        (StatusCode::FORBIDDEN, message)
+    } else {
+        (StatusCode::BAD_REQUEST, message)
+    }
 }

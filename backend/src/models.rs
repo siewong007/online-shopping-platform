@@ -11,6 +11,8 @@ pub struct Paged<T> {
 pub struct AdminListQuery {
     pub limit: Option<i64>,
     pub before: Option<i32>,
+    #[serde(default)]
+    pub q: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
@@ -108,6 +110,7 @@ pub struct StorefrontPayload {
 pub struct StorefrontQuery {
     pub q: Option<String>,
     pub category: Option<String>,
+    pub categories: Option<String>,
     pub min_price_cents: Option<i32>,
     pub max_price_cents: Option<i32>,
     pub sort: Option<String>,
@@ -296,6 +299,7 @@ pub struct Order {
     pub total_cents: i32,
     pub fulfillment_status: String,
     pub fulfillment_method: String,
+    pub channel: String,
     pub created_at: String,
     pub items: Vec<OrderItem>,
     pub fulfillment_history: Vec<OrderFulfillmentHistory>,
@@ -317,6 +321,8 @@ pub struct Payment {
     pub order_subtotal_cents: i32,
     pub idempotency_key: String,
     pub amount_cents: i32,
+    pub amount_refunded_cents: i32,
+    pub provider: String,
     pub method: String,
     pub status: String,
     pub reference: String,
@@ -355,6 +361,7 @@ pub struct CustomerPortalProfile {
     pub points_balance: i32,
     pub lifetime_purchase_cents: i32,
     pub total_orders: i32,
+    pub linked_order_count: i64,
     pub last_purchase_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
@@ -391,6 +398,7 @@ pub struct CustomerLookupOrderItem {
 pub struct CustomerLookupOrder {
     pub id: i32,
     pub subtotal_cents: i32,
+    pub total_cents: i32,
     pub fulfillment_status: String,
     pub created_at: String,
     pub items: Vec<CustomerLookupOrderItem>,
@@ -440,6 +448,22 @@ pub struct CustomerRegisterInput {
 pub struct CustomerLoginInput {
     pub email: String,
     pub password: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CustomerPasswordResetRequestInput {
+    pub email: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CustomerPasswordResetRequestPayload {
+    pub accepted: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CustomerPasswordResetConfirmInput {
+    pub token: String,
+    pub new_password: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -680,6 +704,7 @@ pub struct AdminAuthPayload {
     pub token: String,
     pub user: AdminUser,
     pub role: Role,
+    pub pages: Vec<PermissionPage>,
     pub permissions: Vec<RolePagePermission>,
 }
 
@@ -699,6 +724,7 @@ pub enum AdminLoginResponse {
 pub struct AdminMePayload {
     pub user: AdminUser,
     pub role: Role,
+    pub pages: Vec<PermissionPage>,
     pub permissions: Vec<RolePagePermission>,
 }
 
@@ -758,6 +784,8 @@ pub struct SalesRecord {
     pub channel: String,
     pub sales_rep: String,
     pub discount_cents: i32,
+    pub offer_discount_cents: i32,
+    pub manual_discount_cents: i32,
     pub tax_cents: i32,
     pub total_cents: i32,
     pub created_at: String,
@@ -834,6 +862,7 @@ pub struct Invoice {
     pub subtotal_cents: i32,
     pub discount_cents: i32,
     pub tax_cents: i32,
+    pub shipping_cents: i32,
     pub total_cents: i32,
     pub amount_paid_cents: i32,
     pub issued_at: String,
@@ -966,12 +995,23 @@ pub struct AdminSupportInboxQuery {
     pub status: Option<String>,
     pub limit: Option<i64>,
     pub before: Option<i32>,
+    #[serde(default)]
+    pub before_ts: Option<String>,
+}
+
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct UpdateAdminSupportConversationInput {
     pub status: Option<String>,
-    pub assigned_admin_user_id: Option<i32>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub assigned_admin_user_id: Option<Option<i32>>,
 }
 
 #[derive(Debug, Clone, Serialize)]

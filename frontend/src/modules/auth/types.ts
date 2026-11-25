@@ -1,4 +1,4 @@
-import type { Role, RolePagePermission } from "../permissions/types";
+import type { PermissionPage, Role, RolePagePermission } from "../permissions/types";
 
 export type AdminUser = {
   id: number;
@@ -19,12 +19,14 @@ export type AdminAuthPayload = {
   token: string;
   user: AdminUser;
   role: Role;
+  pages: PermissionPage[];
   permissions: RolePagePermission[];
 };
 
 export type AdminMePayload = {
   user: AdminUser;
   role: Role;
+  pages: PermissionPage[];
   permissions: RolePagePermission[];
 };
 

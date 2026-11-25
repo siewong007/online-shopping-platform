@@ -1,4 +1,5 @@
-import { LEGAL_DOCUMENTS, type LegalSlug } from "../modules/legal/content";
+import type { Lang } from "../i18n/translations";
+import { getLegalDocument, type LegalSlug } from "../modules/legal/content";
 import type { View } from "../app/routing";
 import { isGenericPlaceholderImage } from "../modules/storefront/helpers";
 import type { Product } from "../types";
@@ -30,12 +31,16 @@ export function buildRouteSeo({
   view,
   legalSlug,
   product,
-  categoryName
+  categoryName,
+  lang = "en",
+  productNotFound = false
 }: {
   view: View;
   legalSlug: LegalSlug | null;
   product?: Product | null;
   categoryName?: string | null;
+  lang?: Lang;
+  productNotFound?: boolean;
 }): RouteSeoMetadata {
   if (view === "landing") {
     return {
@@ -58,6 +63,15 @@ export function buildRouteSeo({
   }
 
   if (view === "product") {
+    if (productNotFound) {
+      return {
+        title: "Product not found — Ekoway Hardware",
+        description: STORE_DESCRIPTION,
+        canonicalUrl: `${SITE_ORIGIN}/shop`,
+        robots: "noindex, nofollow",
+        themeColor: "#14342a"
+      };
+    }
     const productTitle = product
       ? `${product.name} — Ekoway Hardware`
       : "Ekoway Hardware — Shop Online";
@@ -74,7 +88,7 @@ export function buildRouteSeo({
   }
 
   if (view === "legal" && legalSlug) {
-    const doc = LEGAL_DOCUMENTS[legalSlug];
+    const doc = getLegalDocument(legalSlug, lang);
     return {
       title: `${doc.title} — Ekoway Hardware`,
       description: summarizeDescription(doc.intro, LANDING_DESCRIPTION),
@@ -86,11 +100,11 @@ export function buildRouteSeo({
 
   if (view === "admin") {
     return {
-      title: "Ekoway Hardware — OPT Console",
+      title: "Ekoway Hardware — Ekoway Console",
       description: ADMIN_DESCRIPTION,
       canonicalUrl: `${SITE_ORIGIN}/admin`,
       robots: "noindex, nofollow",
-      themeColor: "#171b20"
+      themeColor: "#14342a"
     };
   }
 
@@ -168,7 +182,10 @@ export function buildProductJsonLd({
   };
 
   if (product.image_url && !isGenericPlaceholderImage(product.image_url)) {
-    productEntity.image = [product.image_url];
+    const resolvedImageUrl = product.image_url.startsWith("http")
+      ? product.image_url
+      : new URL(product.image_url, SITE_ORIGIN).toString();
+    productEntity.image = [resolvedImageUrl];
   }
 
   if (product.review_count > 0 && product.avg_rating != null) {
@@ -198,7 +215,7 @@ export function buildProductJsonLd({
         "@type": "ListItem",
         position: 3,
         name: categoryName,
-        item: `${SITE_ORIGIN}/shop`
+        item: `${SITE_ORIGIN}/shop?category=${encodeURIComponent(product.category_slug)}`
       },
       {
         "@type": "ListItem",

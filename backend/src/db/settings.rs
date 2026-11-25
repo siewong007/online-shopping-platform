@@ -1,6 +1,27 @@
 use crate::models::*;
-use anyhow::{Result, bail};
-use sqlx::PgPool;
+use anyhow::{Result, anyhow, bail};
+use sqlx::{PgConnection, PgPool};
+
+pub(crate) async fn fetch_setting_int_conn(
+    conn: &mut PgConnection,
+    key: &str,
+    default: i32,
+) -> Result<i32> {
+    let value = sqlx::query_scalar::<_, String>(
+        r#"
+        SELECT value
+        FROM system_settings
+        WHERE key = $1
+        "#,
+    )
+    .bind(key)
+    .fetch_optional(&mut *conn)
+    .await?;
+
+    Ok(value
+        .and_then(|raw| raw.parse::<i32>().ok())
+        .unwrap_or(default))
+}
 
 async fn fetch_setting_string(pool: &PgPool, key: &str, default: &str) -> Result<String> {
     let value = sqlx::query_scalar::<_, String>(
@@ -26,13 +47,17 @@ pub(crate) fn compute_tax_and_total(
     subtotal_cents: i32,
     discount_cents: i32,
     tax_rate_bps: i32,
-) -> (i32, i32) {
+) -> Result<(i32, i32)> {
     let taxable = (i64::from(subtotal_cents) - i64::from(discount_cents)).max(0);
     let tax_cents_i64 = (taxable * i64::from(tax_rate_bps.max(0))) / 10_000;
-    let tax_cents = tax_cents_i64.min(i64::from(i32::MAX)) as i32;
-    let total_cents = (taxable + tax_cents_i64).clamp(0, i64::from(i32::MAX)) as i32;
+    let tax_cents = i32::try_from(tax_cents_i64)
+        .map_err(|_| anyhow!("Order tax exceeds the supported maximum."))?;
+    let total_cents = taxable
+        .checked_add(tax_cents_i64)
+        .and_then(|value| i32::try_from(value).ok())
+        .ok_or_else(|| anyhow!("Order total exceeds the supported maximum."))?;
 
-    (tax_cents, total_cents)
+    Ok((tax_cents, total_cents))
 }
 
 pub async fn fetch_system_settings(pool: &PgPool) -> Result<Vec<SystemSetting>> {
@@ -89,6 +114,9 @@ fn validate_setting_value(
             if parsed <= current {
                 bail!("Next sequence must be greater than the current value ({current}).");
             }
+            if parsed > i64::from(i32::MAX - 1) {
+                bail!("Next sequence cannot exceed {}.", i32::MAX - 1);
+            }
         }
         "general.currency_code" => {
             let is_valid = value.len() == 3 && value.bytes().all(|b| b.is_ascii_uppercase());
@@ -100,9 +128,12 @@ fn validate_setting_value(
             bail!("Setting {key} must be true or false.");
         }
         _ if value_type == "int" => {
-            value
-                .parse::<i64>()
+            let parsed = value
+                .parse::<i32>()
                 .map_err(|_| anyhow::anyhow!("Setting {key} must be a whole number."))?;
+            if key.starts_with("inventory.") && parsed < 0 {
+                bail!("Setting {key} cannot be negative.");
+            }
         }
         _ => {}
     }

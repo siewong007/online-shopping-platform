@@ -11,7 +11,7 @@ import type {
   UpdateSalesStatusInput
 } from "../types";
 
-const salesChannels = ["web", "pro-desk", "phone", "in-store"];
+const salesChannels = ["web", "admin", "pro-desk", "phone", "in-store"];
 type SalesStatusFilter = "all" | SalesStatus;
 const salesStatusFilters: { label: string; value: SalesStatusFilter }[] = [
   { label: "All", value: "all" },
@@ -35,9 +35,11 @@ type SalesPanelProps = {
   hasMore: boolean;
   isLoadingMore: boolean;
   onLoadMore: () => void;
+  onSearchQueryChange?: (q: string) => void;
   onUpdateSalesDetails: (orderId: number, input: UpdateSalesDetailsInput) => Promise<SalesRecord>;
   onUpdateSalesStatus: (orderId: number, input: UpdateSalesStatusInput) => Promise<SalesRecord>;
   sales: SalesRecord[];
+  searchQuery?: string;
   summary: SalesSummaryPayload | null;
 };
 
@@ -47,11 +49,15 @@ type DetailsDraft = {
   discount: string;
 };
 
+function manualDiscountCentsFor(sale: SalesRecord): number {
+  return sale.manual_discount_cents ?? sale.discount_cents;
+}
+
 function detailsDraftFor(sale: SalesRecord): DetailsDraft {
   return {
     channel: sale.channel,
     sales_rep: sale.sales_rep,
-    discount: (sale.discount_cents / 100).toFixed(2)
+    discount: (manualDiscountCentsFor(sale) / 100).toFixed(2)
   };
 }
 
@@ -67,7 +73,7 @@ function isDetailsDirty(sale: SalesRecord, draft: DetailsDraft): boolean {
   }
 
   const parsedCents = Math.round(Number(trimmedDiscount) * 100);
-  return !Number.isFinite(parsedCents) || parsedCents !== sale.discount_cents;
+  return !Number.isFinite(parsedCents) || parsedCents !== manualDiscountCentsFor(sale);
 }
 
 function statusPillClass(status: SalesStatus): string {
@@ -87,9 +93,11 @@ export function SalesPanel({
   hasMore,
   isLoadingMore,
   onLoadMore,
+  onSearchQueryChange,
   onUpdateSalesDetails,
   onUpdateSalesStatus,
   sales,
+  searchQuery,
   summary
 }: SalesPanelProps) {
   const { notify, notifyError } = useNotifications();
@@ -113,11 +121,17 @@ export function SalesPanel({
       ).length,
     [detailsDrafts, sales]
   );
-  const statusDraftFor = (sale: SalesRecord) =>
-    statusDrafts[sale.order_id] ?? {
-      status: salesTransitions[sale.status][0] ?? sale.status,
-      note: ""
+  const statusDraftFor = (sale: SalesRecord) => {
+    const allowedNext = salesTransitions[sale.status];
+    const stored = statusDrafts[sale.order_id];
+    if (stored && allowedNext.includes(stored.status as SalesStatus)) {
+      return stored;
+    }
+    return {
+      status: allowedNext[0] ?? sale.status,
+      note: stored?.note ?? ""
     };
+  };
 
   const saveDetails = async (sale: SalesRecord) => {
     if (!canUpdate) {
@@ -132,13 +146,14 @@ export function SalesPanel({
     }
 
     const draft = draftFor(sale);
-    const discountCents = Math.round(Number(draft.discount) * 100);
+    const trimmedDiscount = draft.discount.trim();
+    const discountCents = Math.round(Number(trimmedDiscount) * 100);
 
-    if (!Number.isFinite(discountCents) || discountCents < 0) {
+    if (!trimmedDiscount || !Number.isFinite(discountCents) || discountCents < 0) {
       notify({
         severity: "warning",
         title: "Check the discount",
-        message: "Discount must be zero or greater.",
+        message: "Discount must be a valid amount zero or greater.",
         scope: "sales",
         dedupeKey: `sales:${sale.order_id}:discount:validation`
       });
@@ -153,7 +168,11 @@ export function SalesPanel({
         sales_rep: draft.sales_rep.trim(),
         discount_cents: discountCents
       });
-      setDetailsDrafts((current) => ({ ...current, [updated.order_id]: detailsDraftFor(updated) }));
+      setDetailsDrafts((current) => {
+        const next = { ...current };
+        delete next[updated.order_id];
+        return next;
+      });
       notify({
         severity: "success",
         title: "Sale details updated",
@@ -256,7 +275,19 @@ export function SalesPanel({
       key: "payment",
       label: "Payment",
       sortValue: (sale: SalesRecord) => sale.payment_status,
-      render: (sale: SalesRecord) => sale.payment_status
+      render: (sale: SalesRecord) => (
+        <span
+          className={`status-pill ${
+            sale.payment_status === "paid"
+              ? "live"
+              : sale.payment_status === "refunded"
+                ? "danger"
+                : "warning"
+          }`}
+        >
+          {sale.payment_status}
+        </span>
+      )
     },
     {
       key: "channel",
@@ -264,11 +295,16 @@ export function SalesPanel({
       sortValue: (sale: SalesRecord) => sale.channel,
       render: (sale: SalesRecord) => {
         const draft = draftFor(sale);
+        const isTerminal = sale.status === "fulfilled" || sale.status === "cancelled";
+        const channelOptions =
+          draft.channel && !salesChannels.includes(draft.channel)
+            ? [...salesChannels, draft.channel]
+            : salesChannels;
 
         return (
           <select
             className="table-select"
-            disabled={!canUpdate}
+            disabled={!canUpdate || isTerminal}
             onChange={(event) =>
               setDetailsDrafts((current) => ({
                 ...current,
@@ -277,7 +313,7 @@ export function SalesPanel({
             }
             value={draft.channel}
           >
-            {salesChannels.map((channel) => (
+            {channelOptions.map((channel) => (
               <option key={channel} value={channel}>
                 {channel}
               </option>
@@ -292,11 +328,12 @@ export function SalesPanel({
       sortValue: (sale: SalesRecord) => sale.sales_rep,
       render: (sale: SalesRecord) => {
         const draft = draftFor(sale);
+        const isTerminal = sale.status === "fulfilled" || sale.status === "cancelled";
 
         return (
           <input
             className="table-input"
-            disabled={!canUpdate}
+            disabled={!canUpdate || isTerminal}
             onChange={(event) =>
               setDetailsDrafts((current) => ({
                 ...current,
@@ -311,27 +348,35 @@ export function SalesPanel({
     },
     {
       key: "discount",
-      label: "Discount",
+      label: "Manual discount",
       align: "right" as const,
-      sortValue: (sale: SalesRecord) => sale.discount_cents,
+      sortValue: (sale: SalesRecord) => manualDiscountCentsFor(sale),
       render: (sale: SalesRecord) => {
         const draft = draftFor(sale);
+        const offerDiscountCents = sale.offer_discount_cents ?? 0;
+        const isTerminal = sale.status === "fulfilled" || sale.status === "cancelled";
 
         return (
-          <input
-            className="table-input table-money-input"
-            disabled={!canUpdate}
-            min="0"
-            onChange={(event) =>
-              setDetailsDrafts((current) => ({
-                ...current,
-                [sale.order_id]: { ...draft, discount: event.target.value }
-              }))
-            }
-            step="0.01"
-            type="number"
-            value={draft.discount}
-          />
+          <div className="table-cell-main">
+            <input
+              aria-label={`Manual discount for order #${sale.order_id}`}
+              className="table-input table-money-input"
+              disabled={!canUpdate || isTerminal}
+              min="0"
+              onChange={(event) =>
+                setDetailsDrafts((current) => ({
+                  ...current,
+                  [sale.order_id]: { ...draft, discount: event.target.value }
+                }))
+              }
+              step="0.01"
+              type="number"
+              value={draft.discount}
+            />
+            {offerDiscountCents > 0 ? (
+              <small>Offers: -{currencyFromCents(offerDiscountCents)}</small>
+            ) : null}
+          </div>
         );
       }
     },
@@ -367,12 +412,13 @@ export function SalesPanel({
       label: "Details",
       render: (sale: SalesRecord) => {
         const isSaving = savingOrderId === sale.order_id;
+        const isTerminal = sale.status === "fulfilled" || sale.status === "cancelled";
         const dirty = isDetailsDirty(sale, draftFor(sale));
 
         return (
           <button
             className={`${dirty ? "solid-button" : "outline-button"} table-action`}
-            disabled={!canUpdate || isSaving}
+            disabled={!canUpdate || isTerminal || isSaving}
             onClick={() => void saveDetails(sale)}
             type="button"
           >
@@ -541,8 +587,11 @@ export function SalesPanel({
           initialSortKey="updated"
           isLoadingMore={isLoadingMore}
           onLoadMore={onLoadMore}
+          onSearchChange={onSearchQueryChange}
           rows={filteredSales}
           searchPlaceholder="Search order #, customer, channel, rep, or payment..."
+          searchValue={searchQuery}
+          serverFiltered={Boolean(onSearchQueryChange)}
           tableLabel="Sales management table"
         />
       </article>

@@ -73,6 +73,7 @@ async fn seed_actionable_offers(pool: &PgPool) -> SeededOffers {
 }
 
 async fn seeded_cart_product(pool: &PgPool) -> (i32, i32) {
+    common::publish_seed_products(pool).await;
     sqlx::query_as::<_, (i32, i32)>(
         r#"
         SELECT id, price_cents

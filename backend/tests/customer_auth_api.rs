@@ -234,6 +234,7 @@ async fn customer_token_cannot_access_admin_routes(pool: PgPool) {
 
 #[sqlx::test]
 async fn checkout_while_signed_in_links_account_and_awards_points(pool: PgPool) {
+    common::publish_seed_products(&pool).await;
     let app = common::app(pool);
 
     let (register_status, register_body) = common::request(
@@ -278,6 +279,7 @@ async fn checkout_while_signed_in_links_account_and_awards_points(pool: PgPool) 
 
 #[sqlx::test]
 async fn transactions_do_not_match_unverified_email_claims(pool: PgPool) {
+    common::publish_seed_products(&pool).await;
     let app = common::app(pool.clone());
 
     let (checkout_status, checkout_body) = common::request(
@@ -337,4 +339,130 @@ async fn transactions_do_not_match_unverified_email_claims(pool: PgPool) {
         transactions_body["transactions"].as_array().map(Vec::len),
         Some(0)
     );
+}
+
+#[sqlx::test]
+async fn customer_password_reset_updates_password_revokes_prior_sessions_and_rejects_reuse(
+    pool: PgPool,
+) {
+    let app = common::app(pool.clone());
+
+    let (register_status, register_body) = common::request(
+        app.clone(),
+        Method::POST,
+        "/api/account/register",
+        None,
+        Some(json!({
+            "email": "resetme@example.com",
+            "password": "oldpassword1",
+            "display_name": "Reset Tester"
+        })),
+    )
+    .await;
+    assert_eq!(register_status, StatusCode::CREATED, "{register_body}");
+    let old_token = register_body["token"].as_str().expect("token").to_string();
+    let account_id = register_body["account"]["id"].as_i64().expect("account id") as i32;
+
+    // Unknown and known emails both return 202 Accepted without leaking membership.
+    let (unknown_status, unknown_body) = common::request(
+        app.clone(),
+        Method::POST,
+        "/api/account/password-reset/request",
+        None,
+        Some(json!({ "email": "nobody@example.com" })),
+    )
+    .await;
+    assert_eq!(unknown_status, StatusCode::ACCEPTED, "{unknown_body}");
+    assert_eq!(unknown_body["accepted"], true);
+
+    let (known_status, known_body) = common::request(
+        app.clone(),
+        Method::POST,
+        "/api/account/password-reset/request",
+        None,
+        Some(json!({ "email": "resetme@example.com" })),
+    )
+    .await;
+    assert_eq!(known_status, StatusCode::ACCEPTED, "{known_body}");
+    assert_eq!(known_body["accepted"], true);
+
+    let stored_hash = sqlx::query_scalar::<_, String>(
+        "SELECT token_hash FROM customer_password_reset_tokens WHERE customer_account_id = $1",
+    )
+    .bind(account_id)
+    .fetch_one(&pool)
+    .await
+    .expect("reset token row should be created");
+    assert!(!stored_hash.is_empty());
+
+    // Issue a known raw token to test full /confirm flow end-to-end.
+    let raw_token = "test-reset-token-1234567890";
+    let token_hash = online_shopping_api::security::sha256_hex(raw_token.as_bytes());
+    online_shopping_api::db::create_password_reset_token(&pool, account_id, &token_hash)
+        .await
+        .expect("create reset token");
+
+    let (confirm_status, confirm_body) = common::request(
+        app.clone(),
+        Method::POST,
+        "/api/account/password-reset/confirm",
+        None,
+        Some(json!({
+            "token": raw_token,
+            "new_password": "newpassword2"
+        })),
+    )
+    .await;
+    assert_eq!(confirm_status, StatusCode::OK, "{confirm_body}");
+    let new_token = confirm_body["token"]
+        .as_str()
+        .expect("new session token")
+        .to_string();
+
+    // Prior session must be revoked.
+    let (old_me_status, _) = common::request(
+        app.clone(),
+        Method::GET,
+        "/api/account/me",
+        Some(&old_token),
+        None,
+    )
+    .await;
+    assert_eq!(old_me_status, StatusCode::UNAUTHORIZED);
+
+    // New session must work.
+    let (new_me_status, _) = common::request(
+        app.clone(),
+        Method::GET,
+        "/api/account/me",
+        Some(&new_token),
+        None,
+    )
+    .await;
+    assert_eq!(new_me_status, StatusCode::OK);
+
+    // Token reuse must be rejected.
+    let (reuse_status, _) = common::request(
+        app.clone(),
+        Method::POST,
+        "/api/account/password-reset/confirm",
+        None,
+        Some(json!({
+            "token": raw_token,
+            "new_password": "anotherpassword3"
+        })),
+    )
+    .await;
+    assert_eq!(reuse_status, StatusCode::BAD_REQUEST);
+
+    // Login works with the new password.
+    let (login_status, _) = common::request(
+        app,
+        Method::POST,
+        "/api/account/login",
+        None,
+        Some(json!({ "email": "resetme@example.com", "password": "newpassword2" })),
+    )
+    .await;
+    assert_eq!(login_status, StatusCode::OK);
 }

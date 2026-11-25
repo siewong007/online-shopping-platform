@@ -108,10 +108,10 @@ write_status() {
 
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   attempt="$now"
-  last_success="null"
+  last_success=""
   if [[ -f "$STATUS_FILE" ]]; then
     last_success=$(sed -n 's/.*"last_success"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$STATUS_FILE" | head -n 1)
-    [[ -n "$last_success" ]] || last_success="null"
+    [[ "$last_success" == "null" ]] && last_success=""
   fi
   [[ "$status" == "ok" ]] && last_success="$now"
   # N9: the run duration is recorded so the operator can see how long backups take (the
@@ -140,6 +140,7 @@ write_status() {
 }
 
 acquire_lock() {
+  command -v flock >/dev/null 2>&1 || { log "ERROR [deps] flock is not installed"; exit 1; }
   install -d -m 0750 "$APP_DIR"
   exec 9>"$LOCK_FILE"
   if ! flock -n 9; then
@@ -312,7 +313,7 @@ verify_remote() {
   local file="$1" dest="$2" sidecar="$3" name expected downloaded dir s_local s_dl
   name=$(basename "$file")
   expected=$(sha256sum "$file" | awk '{print $1}')
-  dir=$(mktemp -d "$BACKUP_LOCAL_DIR/.verify.XXXXXX")
+  dir=$(mktemp -d "${STAGEDIR:-$BACKUP_LOCAL_DIR}/.verify.XXXXXX")
   chmod 0700 "$dir"
   if ! rclone copy "${RTIMEOUT[@]}" "$dest/$name" "$dir/" >/dev/null 2>&1; then
     rm -rf -- "$dir"

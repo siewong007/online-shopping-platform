@@ -3,22 +3,32 @@ import { type FormEvent, type KeyboardEvent, useEffect, useId, useRef, useState 
 import { fulfillmentLabel } from "../../app/utils";
 import { intlLocaleFor, useI18n } from "../../i18n/LanguageContext";
 import {
+  confirmPasswordReset,
   fetchMe as fetchCustomerMe,
   fetchSessions as fetchCustomerSessions,
   login as loginCustomer,
   logout as logoutCustomer,
   logoutOtherSessions as logoutCustomerOtherSessions,
   logoutSession as logoutCustomerSession,
-  register as registerCustomer
+  register as registerCustomer,
+  requestPasswordReset
 } from "./api/customerAuthApi";
 import {
   fetchBenefits as fetchCustomerPortalBenefits,
   fetchMembership as fetchCustomerPortalMembership,
   fetchTransactions as fetchCustomerPortalTransactions
 } from "../customer_portal/api/customerPortalApi";
-import { ApiError, getCustomerAuthToken, setCustomerAuthToken } from "../../shared/api/http";
+import { lookupCustomer } from "../customer/api/customerApi";
+import type { CustomerLookupPayload } from "../customer/types";
+import {
+  ApiError,
+  getCustomerAuthToken,
+  setCustomerAuthToken,
+  subscribeCustomerUnauthorized
+} from "../../shared/api/http";
+import { acquireModalInert } from "../../shared/components/modalInert";
 import { TurnstileSlot, useTurnstile } from "../../shared/components/TurnstileSlot";
-import { currencyFromCents, formatRelativeTime } from "../../shared/formatters";
+import { currencyFromCents, formatRelativeTime, parseApiTimestamp } from "../../shared/formatters";
 import { normalizeError } from "../../shared/notifications";
 import type {
   CustomerLoginInput,
@@ -35,17 +45,24 @@ import type { PublicOffersPayload } from "../offers/types";
 type AccountDrawerProps = {
   open: boolean;
   customerAccountEmail: string;
+  initialAuthView?: AccountAuthView;
+  initialLookupOrderId?: number | null;
   onApplyVoucher?: (code: string) => void;
   onAuthenticated: (email: string) => void;
   onClose: () => void;
+  onConsumeResetToken?: () => void;
+  onGrabPromotion?: (promotionId: number) => void;
   onLoggedOut?: () => void;
   publicOffers?: PublicOffersPayload | null;
+  resetToken?: string | null;
 };
 
-type AccountAuthView = "login" | "register";
+export type AccountAuthView = "login" | "register" | "lookup" | "forgot" | "reset";
+type AccountAuthTab = "login" | "register" | "lookup";
 type AccountPortalTab = "transactions" | "membership" | "benefits" | "sessions";
 type PortalLoadStatus = "idle" | "loading" | "success" | "not-found" | "error";
 
+const AUTH_TABS: AccountAuthTab[] = ["login", "register", "lookup"];
 const PORTAL_TRANSACTIONS_PAGE_SIZE = 20;
 const PORTAL_TABS: AccountPortalTab[] = ["transactions", "membership", "benefits", "sessions"];
 const FOCUSABLE_SELECTOR =
@@ -71,8 +88,7 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
 }
 
 function parseTimestamp(value: string): Date | null {
-  const normalizedValue = value.includes("T") ? value : value.replace(" ", "T");
-  const date = new Date(normalizedValue.replace(/([+-]\d{2})$/, "$1:00"));
+  const date = parseApiTimestamp(value);
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
@@ -147,11 +163,16 @@ function customerSessionDeviceLabel(userAgent: string | null, unknownDeviceLabel
 export function AccountDrawer({
   open,
   customerAccountEmail,
+  initialAuthView,
+  initialLookupOrderId = null,
   onApplyVoucher,
   onAuthenticated,
   onClose,
+  onConsumeResetToken,
+  onGrabPromotion,
   onLoggedOut,
-  publicOffers
+  publicOffers,
+  resetToken = null
 }: AccountDrawerProps) {
   const { lang, t } = useI18n();
   const locale = intlLocaleFor(lang);
@@ -159,11 +180,33 @@ export function AccountDrawer({
 
   const [session, setSession] = useState<CustomerMePayload | null>(null);
   const [restoreStatus, setRestoreStatus] = useState<"idle" | "restoring" | "failed">("idle");
-  const [authView, setAuthView] = useState<AccountAuthView>("login");
-  const [authForm, setAuthForm] = useState<CustomerRegisterInput>(emptyCustomerAuthForm);
+  const [authView, setAuthView] = useState<AccountAuthView>(() =>
+    resetToken ? "reset" : (initialAuthView ?? (initialLookupOrderId != null ? "lookup" : "login"))
+  );
+  const [authForm, setAuthForm] = useState<CustomerRegisterInput>(() => {
+    const email = customerAccountEmail.trim();
+    return email ? { ...emptyCustomerAuthForm, email } : emptyCustomerAuthForm;
+  });
   const [showPassword, setShowPassword] = useState(false);
   const [authStatus, setAuthStatus] = useState<"idle" | "loading" | "error">("idle");
   const [authError, setAuthError] = useState("");
+
+  const [lookupEmail, setLookupEmail] = useState(() => customerAccountEmail.trim());
+  const [lookupOrderIdDraft, setLookupOrderIdDraft] = useState(() =>
+    initialLookupOrderId != null ? String(initialLookupOrderId) : ""
+  );
+  const [lookupStatus, setLookupStatus] = useState<PortalLoadStatus>("idle");
+  const [lookupPayload, setLookupPayload] = useState<CustomerLookupPayload | null>(null);
+  const [lookupError, setLookupError] = useState("");
+
+  const [forgotEmail, setForgotEmail] = useState("");
+  const [forgotStatus, setForgotStatus] = useState<"idle" | "loading" | "sent" | "error">("idle");
+  const [forgotError, setForgotError] = useState("");
+
+  const [resetPasswordDraft, setResetPasswordDraft] = useState("");
+  const [resetConfirmDraft, setResetConfirmDraft] = useState("");
+  const [resetStatus, setResetStatus] = useState<"idle" | "loading" | "error">("idle");
+  const [resetError, setResetError] = useState("");
 
   const [portalTab, setPortalTab] = useState<AccountPortalTab>("transactions");
 
@@ -187,10 +230,16 @@ export function AccountDrawer({
   const [sessionActionId, setSessionActionId] = useState<number | "others" | null>(null);
   const [confirmRevokeOthers, setConfirmRevokeOthers] = useState(false);
   const [copiedVoucherCode, setCopiedVoucherCode] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState("");
 
   const drawerRef = useRef<HTMLElement | null>(null);
   const openerRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
+  const authTabRefs = useRef<Record<AccountAuthTab, HTMLButtonElement | null>>({
+    login: null,
+    register: null,
+    lookup: null
+  });
   const tabRefs = useRef<Record<AccountPortalTab, HTMLButtonElement | null>>({
     transactions: null,
     membership: null,
@@ -198,13 +247,44 @@ export function AccountDrawer({
     sessions: null
   });
   const copyTimeoutRef = useRef<number | null>(null);
+  const lookupGenerationRef = useRef(0);
+  const isLoggingOutRef = useRef(false);
   const turnstile = useTurnstile();
   const onAuthenticatedRef = useRef(onAuthenticated);
+  const onLoggedOutRef = useRef(onLoggedOut);
+  const authViewOnReset = Boolean(resetToken);
 
   useEffect(() => {
     onCloseRef.current = onClose;
     onAuthenticatedRef.current = onAuthenticated;
-  }, [onAuthenticated, onClose]);
+    onLoggedOutRef.current = onLoggedOut;
+  }, [onAuthenticated, onClose, onLoggedOut]);
+
+  useEffect(() => {
+    return subscribeCustomerUnauthorized(() => {
+      if (isLoggingOutRef.current) {
+        return;
+      }
+      setSession(null);
+      setRestoreStatus("idle");
+      setAuthView(resetToken ? "reset" : "login");
+      setAuthStatus("error");
+      setAuthError(t("account.sessionExpired"));
+      setMembership(null);
+      setMembershipStatus("idle");
+      setBenefits(null);
+      setBenefitsStatus("idle");
+      setTransactions(null);
+      setTransactionsStatus("idle");
+      setTransactionsOffset(0);
+      setCustomerSessions([]);
+      setCustomerSessionsStatus("idle");
+      setCustomerSessionsError("");
+      setSessionActionId(null);
+      setConfirmRevokeOthers(false);
+      onLoggedOutRef.current?.();
+    });
+  }, [resetToken, t]);
 
   useEffect(() => {
     return () => {
@@ -229,21 +309,48 @@ export function AccountDrawer({
     }
   }
 
+  const [prevResetToken, setPrevResetToken] = useState(resetToken);
+  if (prevResetToken !== resetToken) {
+    setPrevResetToken(resetToken);
+    if (resetToken) {
+      setAuthView("reset");
+      setResetPasswordDraft("");
+      setResetConfirmDraft("");
+      setResetStatus("idle");
+      setResetError("");
+    }
+  }
+
   const [prevOpen, setPrevOpen] = useState(open);
   if (prevOpen !== open) {
     setPrevOpen(open);
     if (!open) {
       setRestoreStatus("idle");
-    } else if (!getCustomerAuthToken()) {
-      setSession(null);
-      setRestoreStatus("idle");
     } else {
-      setRestoreStatus("restoring");
+      if (resetToken) {
+        setAuthView("reset");
+      } else if (initialAuthView) {
+        setAuthView(initialAuthView);
+      } else if (initialLookupOrderId != null) {
+        setAuthView("lookup");
+      }
+      if (initialLookupOrderId != null) {
+        setLookupOrderIdDraft(String(initialLookupOrderId));
+      }
+      if (customerAccountEmail.trim() && !lookupEmail.trim()) {
+        setLookupEmail(customerAccountEmail.trim());
+      }
+      if (!getCustomerAuthToken()) {
+        setSession(null);
+        setRestoreStatus("idle");
+      } else {
+        setRestoreStatus("restoring");
+      }
     }
   }
 
   useEffect(() => {
-    if (!open || !getCustomerAuthToken()) {
+    if (!open || authViewOnReset || !getCustomerAuthToken()) {
       return;
     }
 
@@ -272,7 +379,7 @@ export function AccountDrawer({
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, [authViewOnReset, open]);
 
   useEffect(() => {
     if (!open) {
@@ -285,21 +392,7 @@ export function AccountDrawer({
     document.body.style.overflow = "hidden";
 
     const drawer = drawerRef.current;
-    const shell = drawer?.closest(".storefront-shell");
-    const inertSiblings: HTMLElement[] = [];
-
-    if (shell && drawer) {
-      for (const child of Array.from(shell.children)) {
-        if (
-          child instanceof HTMLElement &&
-          !child.contains(drawer) &&
-          !child.hasAttribute("inert")
-        ) {
-          child.setAttribute("inert", "");
-          inertSiblings.push(child);
-        }
-      }
-    }
+    const releaseInert = acquireModalInert(drawer?.parentElement ?? drawer);
 
     if (drawer) {
       (getFocusableElements(drawer)[0] ?? drawer).focus();
@@ -343,9 +436,7 @@ export function AccountDrawer({
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
       document.body.style.overflow = previousOverflow;
-      for (const sibling of inertSiblings) {
-        sibling.removeAttribute("inert");
-      }
+      releaseInert();
       const previousFocus = openerRef.current;
       openerRef.current = null;
       if (previousFocus?.isConnected) {
@@ -544,11 +635,40 @@ export function AccountDrawer({
   }, [open, portalTab, session, sessionsRetry]);
 
   const handleCopyVoucherCode = async (code: string) => {
+    let copied = false;
     try {
-      await navigator.clipboard?.writeText(code);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(code);
+        copied = true;
+      }
     } catch {
-      // Clipboard API may be unavailable in insecure contexts; still show copied confirmation.
+      copied = false;
     }
+
+    if (!copied && typeof document !== "undefined") {
+      const textarea = document.createElement("textarea");
+      textarea.value = code;
+      textarea.setAttribute("readonly", "");
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        copied = document.execCommand("copy");
+      } catch {
+        copied = false;
+      } finally {
+        textarea.remove();
+      }
+    }
+
+    if (!copied) {
+      setCopiedVoucherCode(null);
+      setCopyError(t("account.copyFailed", { code }));
+      return;
+    }
+
+    setCopyError("");
     setCopiedVoucherCode(code);
     if (copyTimeoutRef.current !== null) {
       window.clearTimeout(copyTimeoutRef.current);
@@ -556,6 +676,93 @@ export function AccountDrawer({
     copyTimeoutRef.current = window.setTimeout(() => {
       setCopiedVoucherCode(null);
     }, 2000);
+  };
+
+  const submitLookup = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const cleanedOrderId = lookupOrderIdDraft.trim().replace(/^#/, "");
+    const parsedOrderId = /^\d+$/.test(cleanedOrderId) ? Number.parseInt(cleanedOrderId, 10) : NaN;
+    if (!Number.isSafeInteger(parsedOrderId) || parsedOrderId <= 0) {
+      setLookupStatus("error");
+      setLookupError(t("account.lookupInvalidOrderId"));
+      return;
+    }
+
+    const requestGeneration = ++lookupGenerationRef.current;
+    setLookupStatus("loading");
+    setLookupError("");
+    setLookupPayload(null);
+
+    try {
+      const payload = await lookupCustomer(lookupEmail.trim(), parsedOrderId);
+      if (lookupGenerationRef.current !== requestGeneration) return;
+      setLookupPayload(payload);
+      setLookupStatus(payload.orders.length > 0 ? "success" : "not-found");
+    } catch (error) {
+      if (lookupGenerationRef.current !== requestGeneration) return;
+      if (error instanceof ApiError && error.status === 404) {
+        setLookupStatus("not-found");
+        return;
+      }
+      setLookupStatus("error");
+      setLookupError(
+        normalizeError(error, { operation: "look up guest order", scope: "customer-auth" })
+          .userMessage
+      );
+    }
+  };
+
+  const submitForgotPassword = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setForgotStatus("loading");
+    setForgotError("");
+
+    try {
+      await requestPasswordReset(forgotEmail.trim(), turnstile.token);
+      setForgotStatus("sent");
+    } catch (error) {
+      setForgotStatus("error");
+      setForgotError(
+        normalizeError(error, { operation: "request password reset", scope: "customer-auth" })
+          .userMessage
+      );
+    } finally {
+      turnstile.reset();
+    }
+  };
+
+  const submitResetPassword = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!resetToken) {
+      setResetStatus("error");
+      setResetError(t("account.resetInvalidToken"));
+      return;
+    }
+    if (resetPasswordDraft !== resetConfirmDraft) {
+      setResetStatus("error");
+      setResetError(t("account.resetMismatch"));
+      return;
+    }
+
+    setResetStatus("loading");
+    setResetError("");
+
+    try {
+      await confirmPasswordReset({ token: resetToken, new_password: resetPasswordDraft });
+      const payload = await fetchCustomerMe();
+      setSession(payload);
+      setRestoreStatus("idle");
+      setResetPasswordDraft("");
+      setResetConfirmDraft("");
+      setResetStatus("idle");
+      setShowPassword(false);
+      onConsumeResetToken?.();
+    } catch (error) {
+      setResetStatus("error");
+      setResetError(
+        normalizeError(error, { operation: "reset password", scope: "customer-auth" }).userMessage
+      );
+    }
   };
 
   const submitLogin = async (event: FormEvent<HTMLFormElement>) => {
@@ -572,11 +779,15 @@ export function AccountDrawer({
       setAuthForm(emptyCustomerAuthForm);
       setShowPassword(false);
       setAuthStatus("idle");
+      onConsumeResetToken?.();
     } catch (error) {
       turnstile.reset();
       setAuthStatus("error");
       setAuthError(
-        normalizeError(error, { operation: "customer sign in", scope: "customer-auth" }).userMessage
+        error instanceof ApiError && error.status === 401
+          ? t("account.invalidCredentials")
+          : normalizeError(error, { operation: "customer sign in", scope: "customer-auth" })
+              .userMessage
       );
     }
   };
@@ -594,6 +805,7 @@ export function AccountDrawer({
       setAuthForm(emptyCustomerAuthForm);
       setShowPassword(false);
       setAuthStatus("idle");
+      onConsumeResetToken?.();
     } catch (error) {
       turnstile.reset();
       setAuthStatus("error");
@@ -605,14 +817,18 @@ export function AccountDrawer({
   };
 
   const handleLogout = async () => {
+    isLoggingOutRef.current = true;
     try {
       await logoutCustomer();
     } catch {
       setCustomerAuthToken(null);
     } finally {
+      isLoggingOutRef.current = false;
       setSession(null);
       setRestoreStatus("idle");
-      setAuthView("login");
+      setAuthView(resetToken ? "reset" : "login");
+      setAuthStatus("idle");
+      setAuthError("");
       setShowPassword(false);
       setPortalTab("transactions");
       setMembership(null);
@@ -763,6 +979,12 @@ export function AccountDrawer({
         </div>
       </section>
 
+      {copyError ? (
+        <p className="cart-feedback" role="alert">
+          {copyError}
+        </p>
+      ) : null}
+
       <div className="account-portal-tabs" role="tablist" aria-label={t("account.dialogLabel")}>
         {PORTAL_TABS.map((tab, index) => {
           const isActive = portalTab === tab;
@@ -819,95 +1041,106 @@ export function AccountDrawer({
                 {t("account.retry")}
               </button>
             </div>
-          ) : transactions && transactions.transactions.length > 0 ? (
+          ) : transactions && (transactions.transactions.length > 0 || transactionsOffset > 0) ? (
             <>
-              <div className="account-orders">
-                {transactions.transactions.map((transaction) => (
-                  <article className="account-order" key={transaction.id}>
-                    <div className="account-order-head">
-                      <div>
-                        <strong>{t("account.orderNumber", { id: transaction.id })}</strong>
-                        <span>{formatAccountDate(transaction.created_at, locale)}</span>
+              {transactions.transactions.length > 0 ? (
+                <div className="account-orders">
+                  {transactions.transactions.map((transaction) => (
+                    <article className="account-order" key={transaction.id}>
+                      <div className="account-order-head">
+                        <div>
+                          <strong>{t("account.orderNumber", { id: transaction.id })}</strong>
+                          <span>{formatAccountDate(transaction.created_at, locale)}</span>
+                        </div>
+                        <div className="account-order-total">
+                          <strong>{currencyFromCents(transaction.total_cents)}</strong>
+                          <span>{fulfillmentLabel(transaction.status)}</span>
+                        </div>
                       </div>
-                      <div className="account-order-total">
-                        <strong>{currencyFromCents(transaction.total_cents)}</strong>
-                        <span>{fulfillmentLabel(transaction.status)}</span>
-                      </div>
-                    </div>
-                    <ul className="account-line-items">
-                      {transaction.items.map((item, index) => (
-                        <li key={`${transaction.id}-${index}-${item.product_name}`}>
-                          <span>{item.product_name}</span>
-                          <strong>
-                            {item.quantity} &times; {currencyFromCents(item.unit_price_cents)}
-                          </strong>
-                        </li>
-                      ))}
-                    </ul>
-                    {transaction.fulfillment_history.length > 0 ? (
-                      <div
-                        className="account-fulfillment-timeline"
-                        aria-label={`${t("account.orderNumber", { id: transaction.id })} ${t("account.deliveryProgress")}`}
-                      >
-                        <strong>{t("account.deliveryProgress")}</strong>
-                        <ol>
-                          {transaction.fulfillment_history.map((event) => (
-                            <li key={event.id}>
-                              <span>{fulfillmentLabel(event.to_status as FulfillmentStatus)}</span>
-                              <small>
-                                {formatAccountDate(event.happened_at, locale)}
-                                {event.note ? ` — ${event.note}` : ""}
-                              </small>
-                            </li>
-                          ))}
-                        </ol>
-                      </div>
-                    ) : null}
-                    {transaction.applied_offers.length > 0 ? (
-                      <ul className="account-payment-list" aria-label={t("account.offerLabel")}>
-                        {transaction.applied_offers.map((offer, index) => (
-                          <li key={`${transaction.id}-offer-${index}`}>
-                            <span>
-                              {offer.code ? (
-                                <>
-                                  <span>{offer.label} </span>
-                                  <button
-                                    aria-label={`${t("account.copyCode")}: ${offer.code}`}
-                                    className="status-pill"
-                                    onClick={() => void handleCopyVoucherCode(offer.code!)}
-                                    type="button"
-                                  >
-                                    {copiedVoucherCode === offer.code
-                                      ? `${offer.code} · ${t("account.copiedCode")}`
-                                      : offer.code}
-                                  </button>
-                                </>
-                              ) : (
-                                offer.label
-                              )}
-                            </span>
-                            <strong>-{currencyFromCents(offer.discount_cents)}</strong>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : null}
-                    {transaction.payments.length > 0 ? (
-                      <ul className="account-payment-list" aria-label={t("account.paymentMethod")}>
-                        {transaction.payments.map((payment, index) => (
-                          <li key={`${transaction.id}-payment-${index}`}>
-                            <span>
-                              {payment.method} &middot; {payment.reference}
-                            </span>
+                      <ul className="account-line-items">
+                        {transaction.items.map((item, index) => (
+                          <li key={`${transaction.id}-${index}-${item.product_name}`}>
+                            <span>{item.product_name}</span>
                             <strong>
-                              {currencyFromCents(payment.amount_cents)} &middot; {payment.status}
+                              {item.quantity} &times; {currencyFromCents(item.unit_price_cents)}
                             </strong>
                           </li>
                         ))}
                       </ul>
-                    ) : null}
-                  </article>
-                ))}
-              </div>
+                      {transaction.fulfillment_history.length > 0 ? (
+                        <div
+                          className="account-fulfillment-timeline"
+                          aria-label={`${t("account.orderNumber", { id: transaction.id })} ${t("account.deliveryProgress")}`}
+                        >
+                          <strong>{t("account.deliveryProgress")}</strong>
+                          <ol>
+                            {transaction.fulfillment_history.map((event) => (
+                              <li key={event.id}>
+                                <span>
+                                  {fulfillmentLabel(event.to_status as FulfillmentStatus)}
+                                </span>
+                                <small>
+                                  {formatAccountDate(event.happened_at, locale)}
+                                  {event.note ? ` — ${event.note}` : ""}
+                                </small>
+                              </li>
+                            ))}
+                          </ol>
+                        </div>
+                      ) : null}
+                      {transaction.applied_offers.length > 0 ? (
+                        <ul className="account-payment-list" aria-label={t("account.offerLabel")}>
+                          {transaction.applied_offers.map((offer, index) => (
+                            <li key={`${transaction.id}-offer-${index}`}>
+                              <span>
+                                {offer.code ? (
+                                  <>
+                                    <span>{offer.label} </span>
+                                    <button
+                                      aria-label={`${t("account.copyCode")}: ${offer.code}`}
+                                      className="status-pill"
+                                      onClick={() => void handleCopyVoucherCode(offer.code!)}
+                                      type="button"
+                                    >
+                                      {copiedVoucherCode === offer.code
+                                        ? `${offer.code} · ${t("account.copiedCode")}`
+                                        : offer.code}
+                                    </button>
+                                  </>
+                                ) : (
+                                  offer.label
+                                )}
+                              </span>
+                              <strong>-{currencyFromCents(offer.discount_cents)}</strong>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                      {transaction.payments.length > 0 ? (
+                        <ul
+                          className="account-payment-list"
+                          aria-label={t("account.paymentMethod")}
+                        >
+                          {transaction.payments.map((payment, index) => (
+                            <li key={`${transaction.id}-payment-${index}`}>
+                              <span>
+                                {payment.reference?.trim()
+                                  ? `${payment.method} · ${payment.reference}`
+                                  : payment.method}
+                              </span>
+                              <strong>
+                                {currencyFromCents(payment.amount_cents)} &middot; {payment.status}
+                              </strong>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </article>
+                  ))}
+                </div>
+              ) : (
+                <p className="account-empty-note">{t("account.noTransactions")}</p>
+              )}
               <div className="account-pagination">
                 <button
                   className="outline-button"
@@ -1095,6 +1328,17 @@ export function AccountDrawer({
                       </span>
                     ) : null}
                   </div>
+                  {onGrabPromotion ? (
+                    <div className="account-offer-card__actions">
+                      <button
+                        className="outline-button"
+                        onClick={() => onGrabPromotion(promotion.id)}
+                        type="button"
+                      >
+                        {t("shop.offers.grabPromo")}
+                      </button>
+                    </div>
+                  ) : null}
                 </article>
               ))}
             </div>
@@ -1155,7 +1399,7 @@ export function AccountDrawer({
               })}
             </div>
           ) : (
-            <p className="account-empty-note">{t("account.noActiveOffers")}</p>
+            <p className="account-empty-note">{t("account.noMembershipTiers")}</p>
           )}
         </section>
       ) : null}
@@ -1282,6 +1526,37 @@ export function AccountDrawer({
   ) : null;
 
   const registerPasswordHintId = `${baseId}-register-password-hint`;
+  const authTabId = (tab: AccountAuthTab) => `${baseId}-auth-tab-${tab}`;
+  const authPanelId = (tab: AccountAuthTab) => `${baseId}-auth-panel-${tab}`;
+  const selectAuthTab = (tab: AccountAuthTab, focusTab = false) => {
+    onConsumeResetToken?.();
+    setAuthView(tab);
+    setShowPassword(false);
+    setAuthStatus("idle");
+    setAuthError("");
+    if (focusTab) {
+      window.requestAnimationFrame(() => {
+        authTabRefs.current[tab]?.focus();
+      });
+    }
+  };
+  const onAuthTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, current: AccountAuthTab) => {
+    const index = AUTH_TABS.indexOf(current);
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      selectAuthTab(AUTH_TABS[(index + 1) % AUTH_TABS.length], true);
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      selectAuthTab(AUTH_TABS[(index - 1 + AUTH_TABS.length) % AUTH_TABS.length], true);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      selectAuthTab(AUTH_TABS[0], true);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      selectAuthTab(AUTH_TABS[AUTH_TABS.length - 1], true);
+    }
+  };
+  const isTabAuthView = authView === "login" || authView === "register" || authView === "lookup";
 
   return (
     <div className="cart-overlay">
@@ -1307,11 +1582,11 @@ export function AccountDrawer({
         </header>
 
         <div className="cart-drawer-body">
-          {isRestoringSession ? (
+          {isRestoringSession && !authViewOnReset ? (
             <div className="account-restoring" role="status">
               {t("account.restoring")}
             </div>
-          ) : session ? (
+          ) : session && !authViewOnReset ? (
             authenticatedBody
           ) : (
             <>
@@ -1320,36 +1595,45 @@ export function AccountDrawer({
                 role="tablist"
                 aria-label={t("account.dialogLabel")}
               >
-                <button
-                  aria-selected={authView === "login"}
-                  className={`text-link${authView === "login" ? " active" : ""}`}
-                  onClick={() => {
-                    setAuthView("login");
-                    setShowPassword(false);
-                    setAuthError("");
-                  }}
-                  role="tab"
-                  type="button"
-                >
-                  {t("account.signIn")}
-                </button>
-                <button
-                  aria-selected={authView === "register"}
-                  className={`text-link${authView === "register" ? " active" : ""}`}
-                  onClick={() => {
-                    setAuthView("register");
-                    setShowPassword(false);
-                    setAuthError("");
-                  }}
-                  role="tab"
-                  type="button"
-                >
-                  {t("account.register")}
-                </button>
+                {AUTH_TABS.map((tab) => {
+                  const isSelected = authView === tab;
+                  const label =
+                    tab === "login"
+                      ? t("account.signIn")
+                      : tab === "register"
+                        ? t("account.register")
+                        : t("account.lookupTab");
+                  return (
+                    <button
+                      aria-controls={authPanelId(tab)}
+                      aria-selected={isSelected}
+                      className={`text-link${isSelected ? " active" : ""}`}
+                      id={authTabId(tab)}
+                      key={tab}
+                      onClick={() => selectAuthTab(tab)}
+                      onKeyDown={(event) => onAuthTabKeyDown(event, tab)}
+                      ref={(node) => {
+                        authTabRefs.current[tab] = node;
+                      }}
+                      role="tab"
+                      tabIndex={isSelected || (!isTabAuthView && tab === "login") ? 0 : -1}
+                      type="button"
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
               </div>
 
               {authView === "login" ? (
-                <form className="account-lookup-form" onSubmit={(event) => void submitLogin(event)}>
+                <form
+                  aria-labelledby={authTabId("login")}
+                  className="account-lookup-form"
+                  id={authPanelId("login")}
+                  onSubmit={(event) => void submitLogin(event)}
+                  role="tabpanel"
+                  tabIndex={0}
+                >
                   <label>
                     <span>{t("account.email")}</span>
                     <input
@@ -1388,6 +1672,20 @@ export function AccountDrawer({
                       </button>
                     </div>
                   </label>
+                  <div className="account-auth-aux">
+                    <button
+                      className="text-link account-forgot-link"
+                      onClick={() => {
+                        setForgotEmail(authForm.email.trim() || customerAccountEmail.trim());
+                        setForgotStatus("idle");
+                        setForgotError("");
+                        setAuthView("forgot");
+                      }}
+                      type="button"
+                    >
+                      {t("account.forgotLink")}
+                    </button>
+                  </div>
                   <TurnstileSlot turnstile={turnstile} />
                   <button
                     className="solid-button"
@@ -1404,10 +1702,14 @@ export function AccountDrawer({
                     </p>
                   ) : null}
                 </form>
-              ) : (
+              ) : authView === "register" ? (
                 <form
+                  aria-labelledby={authTabId("register")}
                   className="account-lookup-form"
+                  id={authPanelId("register")}
                   onSubmit={(event) => void submitRegister(event)}
+                  role="tabpanel"
+                  tabIndex={0}
                 >
                   <label>
                     <span>{t("account.displayName")}</span>
@@ -1486,6 +1788,215 @@ export function AccountDrawer({
                     </p>
                   ) : null}
                 </form>
+              ) : authView === "lookup" ? (
+                <div
+                  aria-labelledby={authTabId("lookup")}
+                  className="account-lookup-panel"
+                  id={authPanelId("lookup")}
+                  role="tabpanel"
+                  tabIndex={0}
+                >
+                  <p className="account-field-hint">{t("account.lookupHint")}</p>
+                  <form
+                    className="account-lookup-form"
+                    onSubmit={(event) => void submitLookup(event)}
+                  >
+                    <label>
+                      <span>{t("account.email")}</span>
+                      <input
+                        autoComplete="email"
+                        onChange={(event) => setLookupEmail(event.target.value)}
+                        placeholder="you@example.com"
+                        required
+                        type="email"
+                        value={lookupEmail}
+                      />
+                    </label>
+                    <label>
+                      <span>{t("account.lookupOrderId")}</span>
+                      <input
+                        inputMode="numeric"
+                        onChange={(event) => setLookupOrderIdDraft(event.target.value)}
+                        placeholder={t("account.lookupOrderPlaceholder")}
+                        required
+                        type="text"
+                        value={lookupOrderIdDraft}
+                      />
+                    </label>
+                    <button
+                      className="solid-button"
+                      disabled={lookupStatus === "loading"}
+                      type="submit"
+                    >
+                      {lookupStatus === "loading"
+                        ? t("account.lookupSearching")
+                        : t("account.lookupSubmit")}
+                    </button>
+                  </form>
+                  {lookupStatus === "error" ? (
+                    <p className="cart-feedback" role="alert">
+                      {lookupError}
+                    </p>
+                  ) : null}
+                  {lookupStatus === "not-found" ? (
+                    <p className="account-empty-note" role="status">
+                      {t("account.lookupEmpty")}
+                    </p>
+                  ) : null}
+                  {lookupStatus === "success" &&
+                  lookupPayload &&
+                  lookupPayload.orders.length > 0 ? (
+                    <div className="account-lookup-result" role="region" aria-live="polite">
+                      {lookupPayload.orders.map((order) => (
+                        <article className="account-transaction-card" key={order.id}>
+                          <div className="account-transaction-head">
+                            <strong>#{order.id}</strong>
+                            <span className="status-pill">
+                              {fulfillmentLabel(order.fulfillment_status as FulfillmentStatus)}
+                            </span>
+                          </div>
+                          <div className="account-transaction-meta">
+                            <span>{formatAccountDate(order.created_at, locale)}</span>
+                            <strong>
+                              {currencyFromCents(order.total_cents ?? order.subtotal_cents)}
+                            </strong>
+                          </div>
+                          {order.items.length > 0 ? (
+                            <ul className="account-lookup-items">
+                              {order.items.map((item, idx) => (
+                                <li key={`${order.id}-${item.product_name}-${idx}`}>
+                                  <span>
+                                    {item.quantity} &times; {item.product_name}
+                                  </span>
+                                  <span>
+                                    {currencyFromCents(item.unit_price_cents * item.quantity)}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : null}
+                        </article>
+                      ))}
+                      <button
+                        className="outline-button"
+                        onClick={() => {
+                          setAuthForm((current) => ({
+                            ...current,
+                            email: lookupEmail.trim() || current.email
+                          }));
+                          selectAuthTab("register", true);
+                        }}
+                        type="button"
+                      >
+                        {t("account.lookupCreateAccount")}
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              ) : authView === "forgot" ? (
+                <div className="account-lookup-panel">
+                  <button
+                    className="text-link account-back-link"
+                    onClick={() => selectAuthTab("login", true)}
+                    type="button"
+                  >
+                    &larr; {t("account.backToSignIn")}
+                  </button>
+                  <p className="account-field-hint">{t("account.forgotBody")}</p>
+                  <form
+                    className="account-lookup-form"
+                    onSubmit={(event) => void submitForgotPassword(event)}
+                  >
+                    <label>
+                      <span>{t("account.email")}</span>
+                      <input
+                        autoComplete="email"
+                        onChange={(event) => setForgotEmail(event.target.value)}
+                        placeholder="you@example.com"
+                        required
+                        type="email"
+                        value={forgotEmail}
+                      />
+                    </label>
+                    <TurnstileSlot turnstile={turnstile} />
+                    <button
+                      className="solid-button"
+                      disabled={
+                        forgotStatus === "loading" || (turnstile.isConfigured && !turnstile.token)
+                      }
+                      type="submit"
+                    >
+                      {forgotStatus === "loading"
+                        ? t("account.forgotSending")
+                        : t("account.forgotSubmit")}
+                    </button>
+                  </form>
+                  {forgotStatus === "sent" ? (
+                    <p className="account-empty-note" role="status">
+                      {t("account.forgotSent")}
+                    </p>
+                  ) : null}
+                  {forgotStatus === "error" ? (
+                    <p className="cart-feedback" role="alert">
+                      {forgotError}
+                    </p>
+                  ) : null}
+                </div>
+              ) : (
+                <div className="account-lookup-panel">
+                  <button
+                    className="text-link account-back-link"
+                    onClick={() => {
+                      onConsumeResetToken?.();
+                      selectAuthTab("login", true);
+                    }}
+                    type="button"
+                  >
+                    &larr; {t("account.backToSignIn")}
+                  </button>
+                  <p className="account-field-hint">{t("account.resetTitle")}</p>
+                  <form
+                    className="account-lookup-form"
+                    onSubmit={(event) => void submitResetPassword(event)}
+                  >
+                    <label>
+                      <span>{t("account.resetNewPassword")}</span>
+                      <input
+                        autoComplete="new-password"
+                        minLength={8}
+                        onChange={(event) => setResetPasswordDraft(event.target.value)}
+                        required
+                        type="password"
+                        value={resetPasswordDraft}
+                      />
+                    </label>
+                    <label>
+                      <span>{t("account.resetConfirmPassword")}</span>
+                      <input
+                        autoComplete="new-password"
+                        minLength={8}
+                        onChange={(event) => setResetConfirmDraft(event.target.value)}
+                        required
+                        type="password"
+                        value={resetConfirmDraft}
+                      />
+                    </label>
+                    <button
+                      className="solid-button"
+                      disabled={resetStatus === "loading"}
+                      type="submit"
+                    >
+                      {resetStatus === "loading"
+                        ? t("account.resetSaving")
+                        : t("account.resetSubmit")}
+                    </button>
+                  </form>
+                  {resetStatus === "error" ? (
+                    <p className="cart-feedback" role="alert">
+                      {resetError}
+                    </p>
+                  ) : null}
+                </div>
               )}
             </>
           )}

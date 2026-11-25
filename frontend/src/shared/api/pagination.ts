@@ -1,6 +1,7 @@
 export type AdminListParams = {
   limit?: number;
   before?: number;
+  q?: string;
 };
 
 export type PagedResponse<T> = {
@@ -15,6 +16,9 @@ export function adminListPath(path: string, params: AdminListParams): string {
   }
   if (params.before !== undefined) {
     query.set("before", String(params.before));
+  }
+  if (params.q?.trim()) {
+    query.set("q", params.q.trim());
   }
 
   const queryString = query.toString();

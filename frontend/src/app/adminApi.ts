@@ -2,6 +2,7 @@ export {
   changeOwnPassword,
   createAdminUser,
   fetchAdminUsers,
+  resetAdminUserMfa,
   resetAdminUserPassword,
   setAdminUserActive,
   updateAdminUserProfile
@@ -15,7 +16,8 @@ export {
   deleteProduct,
   fetchAdminCatalog,
   updateCategory,
-  updateProduct
+  updateProduct,
+  updateProductStock
 } from "../modules/catalog/api/catalogApi";
 export {
   createCustomerPortalProfile,
@@ -53,6 +55,8 @@ export {
   createPayment,
   deletePayment,
   fetchPayments,
+  reconcilePayment,
+  refundPayment,
   updatePayment
 } from "../modules/payments/api/paymentApi";
 export {

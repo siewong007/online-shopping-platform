@@ -135,6 +135,7 @@ mod tests {
                 total_cents: 10_000,
                 fulfillment_status: "received".to_string(),
                 fulfillment_method: "pickup".to_string(),
+                channel: "web".to_string(),
                 created_at: String::new(),
                 items: Vec::new(),
                 fulfillment_history: Vec::new(),

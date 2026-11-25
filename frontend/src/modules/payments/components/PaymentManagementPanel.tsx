@@ -1,12 +1,21 @@
 import { type FormEvent, useMemo, useState } from "react";
 
+import { orderTotalCents } from "../../../app/adminHelpers";
 import { ConfirmModal } from "../../../shared/components/ConfirmModal";
 import { ManagementTable } from "../../../shared/components/ManagementTable";
 import { RecordModal } from "../../../shared/components/RecordModal";
 import { currencyFromCents, formatOrderDate } from "../../../shared/formatters";
 import { useNotifications } from "../../../shared/notifications";
 import type { Order } from "../../orders/types";
-import type { CreatePaymentInput, Payment, PaymentStatus, UpdatePaymentInput } from "../types";
+import type {
+  CreatePaymentInput,
+  GatewayReconciliationResult,
+  GatewayRefundResult,
+  Payment,
+  PaymentStatus,
+  RefundPaymentInput,
+  UpdatePaymentInput
+} from "../types";
 
 const paymentStatuses: PaymentStatus[] = ["Pending", "Captured", "Refunded", "Failed", "Void"];
 type PaymentStatusFilter = "All" | "Pending" | "Captured" | "Failed" | "Refunded" | "Void";
@@ -18,7 +27,34 @@ const paymentStatusFilterOptions: PaymentStatusFilter[] = [
   "Refunded",
   "Void"
 ];
-const paymentMethods = ["Card", "Cash", "ACH", "Gift Card", "Store Credit"];
+const paymentMethods = ["Card", "Cash", "ACH", "Gift Card", "Store Credit", "hitpay", "senangpay"];
+
+function isGatewayPaymentMethod(method: string): boolean {
+  const normalized = method.trim().toLowerCase();
+  return normalized === "hitpay" || normalized === "senangpay";
+}
+
+function isGatewayPayment(payment: Pick<Payment, "provider" | "method">): boolean {
+  const provider = (payment.provider ?? "").trim().toLowerCase();
+  if (provider === "hitpay" || provider === "senangpay") {
+    return true;
+  }
+  if (provider === "manual") {
+    return false;
+  }
+  return isGatewayPaymentMethod(payment.method);
+}
+
+function supportsGatewayApiActions(payment: Pick<Payment, "provider" | "method">): boolean {
+  const provider = (payment.provider ?? "").trim().toLowerCase();
+  return provider === "hitpay";
+}
+
+function remainingRefundableCents(
+  payment: Pick<Payment, "amount_cents" | "amount_refunded_cents">
+): number {
+  return Math.max(payment.amount_cents - (payment.amount_refunded_cents ?? 0), 0);
+}
 
 type PaymentFormState = {
   order_id: string;
@@ -36,6 +72,8 @@ type PaymentManagementPanelProps = {
   canUpdate: boolean;
   onCreatePayment: (input: CreatePaymentInput) => Promise<Payment>;
   onDeletePayment: (paymentId: number) => Promise<void>;
+  onReconcilePayment?: (paymentId: number) => Promise<GatewayReconciliationResult>;
+  onRefundPayment?: (paymentId: number, input: RefundPaymentInput) => Promise<GatewayRefundResult>;
   onUpdatePayment: (paymentId: number, input: UpdatePaymentInput) => Promise<Payment>;
   orders: Order[];
   payments: Payment[];
@@ -78,13 +116,13 @@ function capturedTotalForOrder(
         payment.status === "Captured" &&
         payment.id !== excludedPaymentId
     )
-    .reduce((sum, payment) => sum + payment.amount_cents, 0);
+    .reduce((sum, payment) => sum + remainingRefundableCents(payment), 0);
 }
 
 function emptyPaymentForm(orders: Order[], payments: Payment[]): PaymentFormState {
   const order = orders[0] ?? null;
   const capturedTotal = order ? capturedTotalForOrder(payments, order.id) : 0;
-  const remainingCents = order ? Math.max(order.subtotal_cents - capturedTotal, 0) : 0;
+  const remainingCents = order ? Math.max(orderTotalCents(order) - capturedTotal, 0) : 0;
   const orderId = order ? String(order.id) : "";
 
   return {
@@ -144,6 +182,8 @@ export function PaymentManagementPanel({
   canUpdate,
   onCreatePayment,
   onDeletePayment,
+  onReconcilePayment,
+  onRefundPayment,
   onUpdatePayment,
   orders,
   payments
@@ -155,11 +195,44 @@ export function PaymentManagementPanel({
   const [isSaving, setIsSaving] = useState(false);
   const [deletingPaymentId, setDeletingPaymentId] = useState<number | null>(null);
   const [pendingDeletePayment, setPendingDeletePayment] = useState<Payment | null>(null);
+  const [reconcilingPaymentId, setReconcilingPaymentId] = useState<number | null>(null);
+  const [refundTargetPayment, setRefundTargetPayment] = useState<Payment | null>(null);
+  const [refundDraft, setRefundDraft] = useState({ amount: "", idempotency_key: "" });
+  const [isRefunding, setIsRefunding] = useState(false);
   const [statusFilter, setStatusFilter] = useState<PaymentStatusFilter>("All");
   const canSave = editingPaymentId === null ? canCreate : canUpdate;
-  const selectedOrder = orders.find((order) => order.id === Number(form.order_id)) ?? null;
+  const orderById = useMemo(() => new Map(orders.map((order) => [order.id, order])), [orders]);
+
+  const capturedByOrderId = useMemo(() => {
+    const totals = new Map<number, number>();
+    for (const payment of payments) {
+      if (payment.status === "Captured") {
+        totals.set(
+          payment.order_id,
+          (totals.get(payment.order_id) ?? 0) + remainingRefundableCents(payment)
+        );
+      }
+    }
+    return totals;
+  }, [payments]);
+
+  const editingPayment =
+    editingPaymentId === null
+      ? null
+      : (payments.find((payment) => payment.id === editingPaymentId) ?? null);
+  const isEditingGatewayPayment = editingPayment ? isGatewayPayment(editingPayment) : false;
+  const selectedOrder =
+    form.order_id.trim() !== "" ? (orderById.get(Number(form.order_id)) ?? null) : null;
   const capturedTotal = selectedOrder
-    ? capturedTotalForOrder(payments, selectedOrder.id, editingPaymentId ?? undefined)
+    ? Math.max(
+        (capturedByOrderId.get(selectedOrder.id) ?? 0) -
+          (editingPayment &&
+          editingPayment.order_id === selectedOrder.id &&
+          editingPayment.status === "Captured"
+            ? remainingRefundableCents(editingPayment)
+            : 0),
+        0
+      )
     : 0;
   const previewAmountCents = Math.round(Number(form.amount) * 100);
   const previewCapturedTotal =
@@ -167,7 +240,7 @@ export function PaymentManagementPanel({
       ? capturedTotal + previewAmountCents
       : capturedTotal;
   const previewRemaining = selectedOrder
-    ? Math.max(selectedOrder.subtotal_cents - previewCapturedTotal, 0)
+    ? Math.max(orderTotalCents(selectedOrder) - previewCapturedTotal, 0)
     : 0;
 
   const filteredPayments = useMemo(
@@ -178,15 +251,21 @@ export function PaymentManagementPanel({
     [payments, statusFilter]
   );
 
-  const paymentTotals = useMemo(() => {
-    const captured = payments
-      .filter((payment) => payment.status === "Captured")
-      .reduce((sum, payment) => sum + payment.amount_cents, 0);
-    const pending = payments
-      .filter((payment) => payment.status === "Pending")
-      .reduce((sum, payment) => sum + payment.amount_cents, 0);
+  const paymentSummary = useMemo(() => {
+    let captured = 0;
+    let pending = 0;
+    const statusCounts = new Map<PaymentStatus, number>();
 
-    return { captured, pending };
+    for (const payment of payments) {
+      statusCounts.set(payment.status, (statusCounts.get(payment.status) ?? 0) + 1);
+      if (payment.status === "Captured") {
+        captured += remainingRefundableCents(payment);
+      } else if (payment.status === "Pending") {
+        pending += payment.amount_cents;
+      }
+    }
+
+    return { captured, pending, statusCounts };
   }, [payments]);
 
   const resetForm = () => {
@@ -196,9 +275,9 @@ export function PaymentManagementPanel({
   };
 
   const selectOrder = (orderId: string) => {
-    const order = orders.find((item) => item.id === Number(orderId)) ?? null;
-    const capturedForOrder = order ? capturedTotalForOrder(payments, order.id) : 0;
-    const remainingCents = order ? Math.max(order.subtotal_cents - capturedForOrder, 0) : 0;
+    const order = orderById.get(Number(orderId)) ?? null;
+    const capturedForOrder = order ? (capturedByOrderId.get(order.id) ?? 0) : 0;
+    const remainingCents = order ? Math.max(orderTotalCents(order) - capturedForOrder, 0) : 0;
 
     setForm((current) => ({
       ...current,
@@ -206,6 +285,100 @@ export function PaymentManagementPanel({
       amount: (remainingCents / 100).toFixed(2),
       idempotency_key: generateIdempotencyKey(orderId)
     }));
+  };
+
+  const remainingCentsForPayment = (payment: Payment): number => {
+    const matchedOrder = orderById.get(payment.order_id);
+    const total = matchedOrder ? orderTotalCents(matchedOrder) : payment.order_subtotal_cents;
+    return Math.max(total - (capturedByOrderId.get(payment.order_id) ?? 0), 0);
+  };
+
+  const handleReconcile = async (payment: Payment) => {
+    if (!onReconcilePayment || !canUpdate || reconcilingPaymentId === payment.id) return;
+    setReconcilingPaymentId(payment.id);
+    try {
+      const result = await onReconcilePayment(payment.id);
+      notify({
+        severity: "success",
+        title: result.changed ? "Payment reconciled" : "Payment checked",
+        message: `Gateway ${result.provider} status: ${result.status}${result.changed ? " (updated)" : " (no change)"}.`,
+        scope: "payments",
+        dedupeKey: `payments:${payment.id}:reconcile:success`
+      });
+    } catch (error) {
+      notifyError(error, {
+        operation: `reconcile payment #${payment.id}`,
+        scope: "payments",
+        dedupeKey: `payments:${payment.id}:reconcile:error`
+      });
+    } finally {
+      setReconcilingPaymentId(null);
+    }
+  };
+
+  const openRefundModal = (payment: Payment) => {
+    const refundableCents = remainingRefundableCents(payment);
+    setRefundTargetPayment(payment);
+    setRefundDraft({
+      amount: (refundableCents / 100).toFixed(2),
+      idempotency_key: `refund-${payment.id}-${Date.now()}`
+    });
+  };
+
+  const handleSubmitRefund = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!refundTargetPayment || !onRefundPayment || !canUpdate) return;
+    const refundableCents = remainingRefundableCents(refundTargetPayment);
+    const trimmedAmount = refundDraft.amount.trim();
+    const amountCents = trimmedAmount ? Math.round(Number(trimmedAmount) * 100) : undefined;
+    if (
+      amountCents !== undefined &&
+      (!Number.isFinite(amountCents) || amountCents <= 0 || amountCents > refundableCents)
+    ) {
+      notify({
+        severity: "warning",
+        title: "Check refund amount",
+        message: "Refund amount must be between 0.01 and the remaining captured balance.",
+        scope: "payments",
+        dedupeKey: "payments:refund:validation"
+      });
+      return;
+    }
+    const idempotencyKey = refundDraft.idempotency_key.trim();
+    if (!idempotencyKey) {
+      notify({
+        severity: "warning",
+        title: "Idempotency key required",
+        message: "Enter an idempotency key for the gateway refund.",
+        scope: "payments",
+        dedupeKey: "payments:refund:key"
+      });
+      return;
+    }
+
+    setIsRefunding(true);
+    try {
+      const result = await onRefundPayment(refundTargetPayment.id, {
+        amount_cents: amountCents,
+        idempotency_key: idempotencyKey
+      });
+      setRefundTargetPayment(null);
+      notify({
+        severity: "success",
+        title: result.duplicate ? "Refund already processed" : "Refund issued",
+        message: `${currencyFromCents(result.amount_cents)} refund (${result.status}) via ${result.provider}.`,
+        scope: "payments",
+        dedupeKey: `payments:${result.payment_id}:refund:success`
+      });
+    } catch (error) {
+      notifyError(error, {
+        operation: `refund payment #${refundTargetPayment.id}`,
+        scope: "payments",
+        dedupeKey: `payments:${refundTargetPayment.id}:refund:error`
+      });
+    } finally {
+      setIsRefunding(false);
+    }
   };
 
   const editPayment = (payment: Payment) => {
@@ -346,7 +519,12 @@ export function PaymentManagementPanel({
       key: "method",
       label: "Tender",
       sortValue: (payment: Payment) => payment.method,
-      render: (payment: Payment) => payment.method
+      render: (payment: Payment) => (
+        <div className="table-cell-main">
+          <strong>{payment.method}</strong>
+          <span>{isGatewayPayment(payment) ? payment.provider : "manual"}</span>
+        </div>
+      )
     },
     {
       key: "status",
@@ -363,24 +541,21 @@ export function PaymentManagementPanel({
       label: "Amount",
       align: "right" as const,
       sortValue: (payment: Payment) => payment.amount_cents,
-      render: (payment: Payment) => currencyFromCents(payment.amount_cents)
+      render: (payment: Payment) => (
+        <div className="table-cell-main">
+          <strong>{currencyFromCents(payment.amount_cents)}</strong>
+          {(payment.amount_refunded_cents ?? 0) > 0 ? (
+            <span>Refunded {currencyFromCents(payment.amount_refunded_cents)}</span>
+          ) : null}
+        </div>
+      )
     },
     {
       key: "remaining",
       label: "Remaining",
       align: "right" as const,
-      sortValue: (payment: Payment) =>
-        Math.max(
-          payment.order_subtotal_cents - capturedTotalForOrder(payments, payment.order_id),
-          0
-        ),
-      render: (payment: Payment) =>
-        currencyFromCents(
-          Math.max(
-            payment.order_subtotal_cents - capturedTotalForOrder(payments, payment.order_id),
-            0
-          )
-        )
+      sortValue: (payment: Payment) => remainingCentsForPayment(payment),
+      render: (payment: Payment) => currencyFromCents(remainingCentsForPayment(payment))
     },
     {
       key: "reference",
@@ -413,26 +588,56 @@ export function PaymentManagementPanel({
     {
       key: "actions",
       label: "Actions",
-      render: (payment: Payment) => (
-        <div className="management-action-stack">
-          <button
-            className="outline-button table-action"
-            disabled={!canUpdate}
-            onClick={() => editPayment(payment)}
-            type="button"
-          >
-            Edit
-          </button>
-          <button
-            className="outline-button danger-button table-action"
-            disabled={!canDelete || deletingPaymentId === payment.id}
-            onClick={() => requestDeletePayment(payment)}
-            type="button"
-          >
-            {deletingPaymentId === payment.id ? "Deleting..." : "Delete"}
-          </button>
-        </div>
-      )
+      render: (payment: Payment) => {
+        const gateway = isGatewayPayment(payment);
+        const supportsApiActions = supportsGatewayApiActions(payment);
+        const refundable = remainingRefundableCents(payment);
+        return (
+          <div className="management-action-stack">
+            {supportsApiActions && onReconcilePayment ? (
+              <button
+                className="outline-button table-action"
+                disabled={!canUpdate || reconcilingPaymentId === payment.id}
+                onClick={() => void handleReconcile(payment)}
+                type="button"
+              >
+                {reconcilingPaymentId === payment.id ? "Checking..." : "Reconcile"}
+              </button>
+            ) : null}
+            {supportsApiActions &&
+            payment.status === "Captured" &&
+            refundable > 0 &&
+            onRefundPayment ? (
+              <button
+                className="outline-button table-action"
+                disabled={!canUpdate}
+                onClick={() => openRefundModal(payment)}
+                type="button"
+              >
+                Refund
+              </button>
+            ) : null}
+            <button
+              className="outline-button table-action"
+              disabled={!canUpdate || gateway}
+              onClick={() => editPayment(payment)}
+              title={gateway ? "Gateway payments are updated via Reconcile or Refund" : undefined}
+              type="button"
+            >
+              Edit
+            </button>
+            <button
+              className="outline-button danger-button table-action"
+              disabled={!canDelete || gateway || deletingPaymentId === payment.id}
+              onClick={() => requestDeletePayment(payment)}
+              title={gateway ? "Gateway payments cannot be deleted" : undefined}
+              type="button"
+            >
+              {deletingPaymentId === payment.id ? "Deleting..." : "Delete"}
+            </button>
+          </div>
+        );
+      }
     }
   ];
 
@@ -451,17 +656,13 @@ export function PaymentManagementPanel({
       <div className="metric-grid payment-summary-grid">
         <article className="metric-card">
           <p>Captured</p>
-          <strong>{currencyFromCents(paymentTotals.captured)}</strong>
-          <span>
-            {payments.filter((payment) => payment.status === "Captured").length} transactions
-          </span>
+          <strong>{currencyFromCents(paymentSummary.captured)}</strong>
+          <span>{paymentSummary.statusCounts.get("Captured") ?? 0} transactions</span>
         </article>
         <article className="metric-card">
           <p>Pending</p>
-          <strong>{currencyFromCents(paymentTotals.pending)}</strong>
-          <span>
-            {payments.filter((payment) => payment.status === "Pending").length} transactions
-          </span>
+          <strong>{currencyFromCents(paymentSummary.pending)}</strong>
+          <span>{paymentSummary.statusCounts.get("Pending") ?? 0} transactions</span>
         </article>
         <article className="metric-card">
           <p>Orders</p>
@@ -502,7 +703,7 @@ export function PaymentManagementPanel({
                 const count =
                   option === "All"
                     ? payments.length
-                    : payments.filter((payment) => payment.status === option).length;
+                    : (paymentSummary.statusCounts.get(option) ?? 0);
                 const isActive = statusFilter === option;
                 return (
                   <button
@@ -554,142 +755,221 @@ export function PaymentManagementPanel({
         statusTone={canSave ? "live" : undefined}
         title={editingPaymentId === null ? "Record tender" : "Modify tender"}
       >
-        <form className="admin-form" onSubmit={handleSubmitPayment}>
-          <label className="admin-field">
-            Order
-            <select
-              disabled={!canSave || editingPaymentId !== null}
-              value={form.order_id}
-              onChange={(event) => selectOrder(event.target.value)}
-              required
-            >
-              {orders.map((order) => (
-                <option key={order.id} value={order.id}>
-                  #{order.id} {order.customer_name} - {currencyFromCents(order.subtotal_cents)}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <div className="admin-form-grid">
+        {isEditorOpen ? (
+          <form className="admin-form" onSubmit={handleSubmitPayment}>
             <label className="admin-field">
-              Amount
+              Order
+              <select
+                disabled={!canSave || editingPaymentId !== null}
+                value={form.order_id}
+                onChange={(event) => selectOrder(event.target.value)}
+                required
+              >
+                {editingPayment && !orderById.has(editingPayment.order_id) ? (
+                  <option value={editingPayment.order_id}>
+                    #{editingPayment.order_id} {editingPayment.order_customer_name} -{" "}
+                    {currencyFromCents(editingPayment.order_subtotal_cents)}
+                  </option>
+                ) : null}
+                {orders.map((order) => (
+                  <option key={order.id} value={order.id}>
+                    #{order.id} {order.customer_name} - {currencyFromCents(orderTotalCents(order))}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <div className="admin-form-grid">
+              <label className="admin-field">
+                Amount
+                <input
+                  disabled={!canSave}
+                  min="0.01"
+                  step="0.01"
+                  type="number"
+                  value={form.amount}
+                  onChange={(event) =>
+                    setForm((current) => ({ ...current, amount: event.target.value }))
+                  }
+                  required
+                />
+              </label>
+
+              <label className="admin-field">
+                Status
+                <select
+                  disabled={!canSave}
+                  value={form.status}
+                  onChange={(event) =>
+                    setForm((current) => ({
+                      ...current,
+                      status: event.target.value as PaymentStatus
+                    }))
+                  }
+                >
+                  {paymentStatuses
+                    .filter(
+                      (status) =>
+                        !isEditingGatewayPayment ||
+                        status !== "Refunded" ||
+                        form.status === "Refunded"
+                    )
+                    .map((status) => (
+                      <option key={status} value={status}>
+                        {status}
+                      </option>
+                    ))}
+                </select>
+              </label>
+
+              <label className="admin-field">
+                Method
+                <select
+                  disabled={!canSave}
+                  value={form.method}
+                  onChange={(event) =>
+                    setForm((current) => ({ ...current, method: event.target.value }))
+                  }
+                >
+                  {(form.method && !paymentMethods.includes(form.method)
+                    ? [...paymentMethods, form.method]
+                    : paymentMethods
+                  ).map((method) => (
+                    <option key={method} value={method}>
+                      {method}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="admin-field">
+                Reference
+                <input
+                  disabled={!canSave}
+                  value={form.reference}
+                  onChange={(event) =>
+                    setForm((current) => ({ ...current, reference: event.target.value }))
+                  }
+                  placeholder="ch_123 or receipt number"
+                />
+              </label>
+            </div>
+
+            <label className="admin-field">
+              Idempotency key
               <input
-                disabled={!canSave}
-                min="0.01"
-                step="0.01"
-                type="number"
-                value={form.amount}
+                disabled={!canSave || editingPaymentId !== null}
+                value={form.idempotency_key}
                 onChange={(event) =>
-                  setForm((current) => ({ ...current, amount: event.target.value }))
+                  setForm((current) => ({ ...current, idempotency_key: event.target.value }))
                 }
                 required
               />
             </label>
 
             <label className="admin-field">
-              Status
-              <select
+              Notes
+              <textarea
                 disabled={!canSave}
-                value={form.status}
+                rows={4}
+                value={form.notes}
                 onChange={(event) =>
-                  setForm((current) => ({
-                    ...current,
-                    status: event.target.value as PaymentStatus
-                  }))
+                  setForm((current) => ({ ...current, notes: event.target.value }))
                 }
-              >
-                {paymentStatuses.map((status) => (
-                  <option key={status} value={status}>
-                    {status}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="admin-field">
-              Method
-              <select
-                disabled={!canSave}
-                value={form.method}
-                onChange={(event) =>
-                  setForm((current) => ({ ...current, method: event.target.value }))
-                }
-              >
-                {paymentMethods.map((method) => (
-                  <option key={method} value={method}>
-                    {method}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="admin-field">
-              Reference
-              <input
-                disabled={!canSave}
-                value={form.reference}
-                onChange={(event) =>
-                  setForm((current) => ({ ...current, reference: event.target.value }))
-                }
-                placeholder="ch_123 or receipt number"
               />
             </label>
-          </div>
 
+            {selectedOrder ? (
+              <div className="payment-balance-card">
+                <div>
+                  <span>Order total</span>
+                  <strong>{currencyFromCents(orderTotalCents(selectedOrder))}</strong>
+                </div>
+                <div>
+                  <span>Captured after save</span>
+                  <strong>{currencyFromCents(previewCapturedTotal)}</strong>
+                </div>
+                <div>
+                  <span>Remaining</span>
+                  <strong>{currencyFromCents(previewRemaining)}</strong>
+                </div>
+              </div>
+            ) : null}
+
+            <div className="form-actions split-actions">
+              <button className="solid-button" disabled={!canSave || isSaving} type="submit">
+                {isSaving
+                  ? "Saving..."
+                  : editingPaymentId === null
+                    ? "Record Payment"
+                    : "Save Payment"}
+              </button>
+              <button
+                className="outline-button"
+                disabled={isSaving}
+                onClick={resetForm}
+                type="button"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        ) : null}
+      </RecordModal>
+
+      <RecordModal
+        eyebrow="Gateway refund"
+        isBusy={isRefunding}
+        isOpen={refundTargetPayment !== null}
+        onClose={() => {
+          if (!isRefunding) setRefundTargetPayment(null);
+        }}
+        statusLabel={canUpdate ? "Writable" : "Read only"}
+        statusTone={canUpdate ? "live" : undefined}
+        title={
+          refundTargetPayment
+            ? `Refund payment #${refundTargetPayment.id} (${refundTargetPayment.method})`
+            : "Refund payment"
+        }
+      >
+        <form className="admin-form" onSubmit={(event) => void handleSubmitRefund(event)}>
+          <label className="admin-field">
+            Refund amount (RM — leave blank for full refund)
+            <input
+              disabled={!canUpdate || isRefunding}
+              max={
+                refundTargetPayment
+                  ? (remainingRefundableCents(refundTargetPayment) / 100).toFixed(2)
+                  : undefined
+              }
+              min="0.01"
+              onChange={(event) =>
+                setRefundDraft((current) => ({ ...current, amount: event.target.value }))
+              }
+              step="0.01"
+              type="number"
+              value={refundDraft.amount}
+            />
+          </label>
           <label className="admin-field">
             Idempotency key
             <input
-              disabled={!canSave || editingPaymentId !== null}
-              value={form.idempotency_key}
+              disabled={!canUpdate || isRefunding}
               onChange={(event) =>
-                setForm((current) => ({ ...current, idempotency_key: event.target.value }))
+                setRefundDraft((current) => ({ ...current, idempotency_key: event.target.value }))
               }
               required
+              value={refundDraft.idempotency_key}
             />
           </label>
-
-          <label className="admin-field">
-            Notes
-            <textarea
-              disabled={!canSave}
-              rows={4}
-              value={form.notes}
-              onChange={(event) =>
-                setForm((current) => ({ ...current, notes: event.target.value }))
-              }
-            />
-          </label>
-
-          {selectedOrder ? (
-            <div className="payment-balance-card">
-              <div>
-                <span>Order subtotal</span>
-                <strong>{currencyFromCents(selectedOrder.subtotal_cents)}</strong>
-              </div>
-              <div>
-                <span>Captured after save</span>
-                <strong>{currencyFromCents(previewCapturedTotal)}</strong>
-              </div>
-              <div>
-                <span>Remaining</span>
-                <strong>{currencyFromCents(previewRemaining)}</strong>
-              </div>
-            </div>
-          ) : null}
-
           <div className="form-actions split-actions">
-            <button className="solid-button" disabled={!canSave || isSaving} type="submit">
-              {isSaving
-                ? "Saving..."
-                : editingPaymentId === null
-                  ? "Record Payment"
-                  : "Save Payment"}
+            <button className="solid-button" disabled={!canUpdate || isRefunding} type="submit">
+              {isRefunding ? "Submitting refund..." : "Issue Gateway Refund"}
             </button>
             <button
               className="outline-button"
-              disabled={isSaving}
-              onClick={resetForm}
+              disabled={isRefunding}
+              onClick={() => setRefundTargetPayment(null)}
               type="button"
             >
               Cancel

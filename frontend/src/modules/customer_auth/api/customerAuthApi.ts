@@ -18,7 +18,7 @@ export async function register(
       headers: { "Content-Type": "application/json", ...turnstileHeaders(turnstileToken) },
       body: JSON.stringify(input)
     },
-    "customer"
+    "public"
   );
 
   setCustomerAuthToken(payload.token);
@@ -36,7 +36,7 @@ export async function login(
       headers: { "Content-Type": "application/json", ...turnstileHeaders(turnstileToken) },
       body: JSON.stringify(input)
     },
-    "customer"
+    "public"
   );
 
   setCustomerAuthToken(payload.token);
@@ -65,4 +65,37 @@ export function logoutSession(sessionId: number): Promise<void> {
 
 export function logoutOtherSessions(): Promise<void> {
   return requestJson<void>("/api/account/sessions/others", { method: "DELETE" }, "customer");
+}
+
+export function requestPasswordReset(
+  email: string,
+  turnstileToken?: string | null
+): Promise<{ accepted: boolean }> {
+  return requestJson<{ accepted: boolean }>(
+    "/api/account/password-reset/request",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...turnstileHeaders(turnstileToken) },
+      body: JSON.stringify({ email })
+    },
+    "public"
+  );
+}
+
+export async function confirmPasswordReset(input: {
+  token: string;
+  new_password: string;
+}): Promise<CustomerAuthPayload> {
+  const payload = await requestJson<CustomerAuthPayload>(
+    "/api/account/password-reset/confirm",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input)
+    },
+    "public"
+  );
+
+  setCustomerAuthToken(payload.token);
+  return payload;
 }

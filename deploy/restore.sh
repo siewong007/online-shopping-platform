@@ -62,6 +62,7 @@ DESTROY_TARGET=""
 TARGET_KIND=""
 CONFIRM_PRODUCTION=""
 IDENTITY="${RESTORE_AGE_IDENTITY:-}"
+SNAP_TMP=""
 
 PROD_CONTAINER="online-shopping-db"
 PROD_DATABASE="online_shopping"
@@ -123,16 +124,28 @@ verify_restore() {
     pass_env=(-e PGPASSWORD)
   fi
   readiness='SELECT payments.provider, payments.provider_request_id, orders.stock_released_at,
-       orders.stock_reacquired_at, products.source_item_code, products.shipping_class,
-       product_reviews.id, shipping_services.code, shipping_service_rates.shipping_class,
-       order_shipping_addresses.order_id, shipments.id, customer_sessions.user_agent,
-       customer_sessions.last_seen_at, customer_sessions.mfa_verified_at,
-       admin_sessions.mfa_verified_at, admin_mfa_factors.admin_user_id,
-       customer_mfa_factors.customer_account_id
-FROM payments CROSS JOIN orders CROSS JOIN products CROSS JOIN shipping_services
-CROSS JOIN shipping_service_rates CROSS JOIN order_shipping_addresses CROSS JOIN shipments
-CROSS JOIN customer_sessions CROSS JOIN admin_sessions CROSS JOIN admin_mfa_factors
-CROSS JOIN customer_mfa_factors
+       orders.stock_reacquired_at, orders.customer_phone, orders.loyalty_awarded_at,
+       orders.loyalty_points_awarded, orders.loyalty_spend_awarded_cents, orders.loyalty_email,
+       orders.offers_released_at, order_sales_meta.tax_rate_bps, invoices.shipping_cents,
+       invoice_payments.payment_id,
+       products.source_item_code, products.shipping_class, product_reviews.id,
+       product_image_metadata.product_id, product_image_history.id, shipping_services.code,
+       shipping_service_rates.shipping_class, order_shipping_addresses.order_id,
+       shipments.id, customer_sessions.user_agent, customer_sessions.last_seen_at,
+       customer_sessions.mfa_verified_at, admin_sessions.mfa_verified_at,
+       admin_mfa_factors.admin_user_id, customer_mfa_factors.customer_account_id,
+       payment_activation_grants.id, payment_gateway_events.id, payment_refunds.id,
+       payment_stock_exceptions.id, portal_lookup_attempts.id, admin_login_failures.id,
+       email_outbox.id, customer_password_reset_tokens.id, customer_auth_throttles.id
+FROM payments CROSS JOIN orders CROSS JOIN order_sales_meta CROSS JOIN invoices CROSS JOIN invoice_payments
+CROSS JOIN products CROSS JOIN product_image_metadata CROSS JOIN product_image_history
+CROSS JOIN shipping_services CROSS JOIN shipping_service_rates
+CROSS JOIN order_shipping_addresses CROSS JOIN shipments CROSS JOIN customer_sessions
+CROSS JOIN admin_sessions CROSS JOIN admin_mfa_factors CROSS JOIN customer_mfa_factors
+CROSS JOIN payment_activation_grants CROSS JOIN payment_gateway_events
+CROSS JOIN payment_refunds CROSS JOIN payment_stock_exceptions
+CROSS JOIN portal_lookup_attempts CROSS JOIN admin_login_failures CROSS JOIN email_outbox
+CROSS JOIN customer_password_reset_tokens CROSS JOIN customer_auth_throttles
 LEFT JOIN product_reviews ON product_reviews.product_id = products.id LIMIT 0'
   if ! docker exec "${pass_env[@]}" "$CONTAINER" \
       psql -v ON_ERROR_STOP=1 -U "$DB_USER" -d "$DATABASE" -c "$readiness" >/dev/null 2>&1; then
@@ -277,6 +290,7 @@ snapshot_production() {
   local ts
   ts=$(date -u +%Y%m%dT%H%M%SZ)
   tmp=$(mktemp "$snap_dir/.pre-restore.XXXXXX")
+  SNAP_TMP="$tmp"
   chmod 0600 "$tmp"
   set +e
   docker exec "${pass_env[@]}" "$CONTAINER" pg_dump --format=custom --no-owner --no-acl \
@@ -326,6 +340,7 @@ snapshot_production() {
   # destructive restore.
   snap="$(publish_no_clobber "$tmp" "$snap_dir" "pre-restore-$ts")" \
     || fail "safety_snapshot_failed" "cannot place the pre-restore safety snapshot (publication failed: collision exhaustion or a non-collision link error); refusing to restore production"
+  SNAP_TMP=""
   log "encrypted pre-restore safety snapshot written: $snap"
   log "  (emergency recovery: decrypt with the same identity and pg_restore into a clean database)"
 }
@@ -408,7 +423,7 @@ WORK_BASE="${RESTORE_WORKDIR:-${TMPDIR:-/tmp}}"
 WORK=$(mktemp -d "$WORK_BASE/restore.XXXXXX")
 chmod 0700 "$WORK"
 DUMP="$WORK/restore.dump"
-trap 'rm -rf -- "$WORK"' EXIT
+trap 'rm -rf -- "$WORK" ${SNAP_TMP:+"$SNAP_TMP"}' EXIT
 
 # Capacity BEFORE decrypting: the encrypted archive plus headroom must fit in the staging dir.
 check_staging_capacity

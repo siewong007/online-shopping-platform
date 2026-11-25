@@ -1,5 +1,6 @@
-import type { TranslationKey } from "../../i18n/translations";
-import type { CartItem, Product } from "../../types";
+import type { Lang, TranslationKey } from "../../i18n/translations";
+import type { CheckoutQuote } from "../orders/types";
+import type { CartItem, FulfillmentMethod, Product, ShippingAddressInput } from "../../types";
 
 export const CART_STORAGE_KEY = "depot-cart";
 export const DELIVERY_CHECKOUT_ENABLED = import.meta.env.VITE_ENABLE_DELIVERY === "true";
@@ -17,21 +18,52 @@ export function pickupWhatsAppHref(
   cart: CartItem[],
   customerName: string,
   customerPhone: string,
-  customerEmail: string
+  customerEmail: string,
+  options?: {
+    quote?: CheckoutQuote | null;
+    fulfillmentMethod?: FulfillmentMethod;
+    shippingAddress?: ShippingAddressInput;
+  }
 ): string {
   const lines = cart.map(
     (item) =>
       `- ${item.quantity} x ${item.product.name} (${formatWorklistPrice(item.product.price_cents)} each)`
   );
-  const total = cart.reduce((sum, item) => sum + item.product.price_cents * item.quantity, 0);
+  const rawSubtotal = cart.reduce((sum, item) => sum + item.product.price_cents * item.quantity, 0);
+  const quote = options?.quote ?? null;
+  const isDelivery = options?.fulfillmentMethod === "delivery";
+  const address = options?.shippingAddress;
+  const formattedAddress =
+    isDelivery && address
+      ? [
+          address.recipient_name,
+          address.phone,
+          address.address_line1,
+          address.address_line2,
+          [address.postal_code, address.city, address.state].filter(Boolean).join(" ")
+        ]
+          .filter((part) => part && part.trim().length > 0)
+          .join(", ")
+      : "";
+  const total = quote ? quote.total_cents : rawSubtotal;
   const message = [
-    "Hi Ekoway, pickup order (Salim):",
+    isDelivery ? "Hi Ekoway, delivery order:" : "Hi Ekoway, pickup order (Salim):",
     ...lines,
+    quote && quote.discount_cents > 0
+      ? `Discount: -${formatWorklistPrice(quote.discount_cents)}`
+      : "",
+    quote && quote.shipping_cents > 0
+      ? `Shipping: ${formatWorklistPrice(quote.shipping_cents)}`
+      : "",
     `Total ${formatWorklistPrice(total)}`,
     `Name: ${customerName}`,
     `Phone: ${customerPhone}`,
     customerEmail ? `Email: ${customerEmail}` : "",
-    "I will collect at Lorong Salim 17."
+    isDelivery
+      ? formattedAddress
+        ? `Delivery address: ${formattedAddress}`
+        : "Please arrange delivery."
+      : "I will collect at Lorong Salim 17."
   ]
     .filter(Boolean)
     .join("\n");
@@ -53,11 +85,15 @@ export function reconcileCartStock(cart: CartItem[], products: Product[]): CartI
     }
 
     const nextQuantity = Math.min(item.quantity, stockLimit);
-    const stockChanged =
+    const productChanged =
+      item.product.name !== currentProduct.name ||
+      item.product.price_cents !== currentProduct.price_cents ||
+      item.product.badge !== currentProduct.badge ||
+      item.product.image_url !== currentProduct.image_url ||
       item.product.stock_quantity !== currentProduct.stock_quantity ||
       item.product.low_stock_threshold !== currentProduct.low_stock_threshold;
 
-    if (!stockChanged && nextQuantity === item.quantity) return [item];
+    if (!productChanged && nextQuantity === item.quantity) return [item];
 
     changed = true;
     return [
@@ -65,6 +101,10 @@ export function reconcileCartStock(cart: CartItem[], products: Product[]): CartI
         ...item,
         product: {
           ...item.product,
+          name: currentProduct.name,
+          price_cents: currentProduct.price_cents,
+          badge: currentProduct.badge,
+          image_url: currentProduct.image_url,
           stock_quantity: currentProduct.stock_quantity,
           low_stock_threshold: currentProduct.low_stock_threshold
         },
@@ -85,15 +125,15 @@ export function priceInputToCents(value: string): number | null {
   return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed * 100) : null;
 }
 
+const WORKLIST_PRICE_FORMATTER = new Intl.NumberFormat("en-MY", {
+  style: "currency",
+  currency: "MYR",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2
+});
+
 export function formatWorklistPrice(priceCents: number): string {
-  return new Intl.NumberFormat("en-MY", {
-    style: "currency",
-    currency: "MYR",
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2
-  })
-    .format(priceCents / 100)
-    .replace(/\u00a0/g, " ");
+  return WORKLIST_PRICE_FORMATTER.format(priceCents / 100).replace(/\u00a0/g, " ");
 }
 
 export const seasonalTags = [
@@ -149,4 +189,30 @@ export function isGenericPlaceholderImage(imageUrl: string): boolean {
   } catch {
     return false;
   }
+}
+
+const CATEGORY_LABEL_BY_SLUG: Record<string, Record<Lang, string>> = {
+  all: { en: "All departments", bm: "Semua bahagian", zh: "全部分类" },
+  "power-tools": { en: "Power Tools", bm: "Alatan Kuasa", zh: "电动工具" },
+  tools: { en: "Power Tools", bm: "Alatan Kuasa", zh: "电动工具" },
+  paint: { en: "Paint", bm: "Cat", zh: "油漆" },
+  paints: { en: "Paint", bm: "Cat", zh: "油漆" },
+  "building-materials": { en: "Building Materials", bm: "Bahan Binaan", zh: "建筑材料" },
+  lumber: { en: "Building Materials", bm: "Bahan Binaan", zh: "建筑材料" },
+  bathroom: { en: "Bathroom Accessories", bm: "Barangan Bilik Air", zh: "浴室配件" },
+  "bathroom-accessories": { en: "Bathroom Accessories", bm: "Barangan Bilik Air", zh: "浴室配件" },
+  plumbing: { en: "Plumbing & Pumps", bm: "Paip & Pam", zh: "卫浴与水泵" },
+  "plumbing-pumps": { en: "Plumbing & Pumps", bm: "Paip & Pam", zh: "卫浴与水泵" },
+  "roofing-rain": { en: "Roofing & Rain", bm: "Bumbung & Saliran", zh: "屋顶与防水" },
+  kitchen: { en: "Kitchen Accessories", bm: "Barangan Dapur", zh: "厨房用品" },
+  "kitchen-accessories": { en: "Kitchen Accessories", bm: "Barangan Dapur", zh: "厨房用品" },
+  electrical: { en: "Electrical Appliances", bm: "Barangan Elektrik", zh: "电器" },
+  appliances: { en: "Electrical Appliances", bm: "Barangan Elektrik", zh: "电器" },
+  "electrical-appliances": { en: "Electrical Appliances", bm: "Barangan Elektrik", zh: "电器" }
+};
+
+export function localizeCategoryName(category: { slug: string; name: string }, lang: Lang): string {
+  if (lang === "en") return category.name;
+  const normalized = category.slug.trim().toLowerCase();
+  return CATEGORY_LABEL_BY_SLUG[normalized]?.[lang] ?? category.name;
 }

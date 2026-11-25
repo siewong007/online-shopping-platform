@@ -9,6 +9,7 @@ import {
 } from "react";
 
 import { ApiError } from "../../../shared/api/http";
+import { parseApiTimestamp } from "../../../shared/formatters";
 import {
   fetchAdminSupportConversationThread,
   fetchAdminSupportConversations,
@@ -41,11 +42,65 @@ type SupportInboxPanelProps = {
 };
 
 function sortConversations(conversations: SupportInboxConversation[]): SupportInboxConversation[] {
-  return [...conversations].sort((first, second) => {
-    const firstTime = Date.parse(first.last_message_at ?? first.updated_at) || 0;
-    const secondTime = Date.parse(second.last_message_at ?? second.updated_at) || 0;
-    return secondTime - firstTime;
-  });
+  return conversations
+    .map((conversation) => ({
+      conversation,
+      time:
+        parseApiTimestamp(conversation.last_message_at ?? conversation.updated_at).getTime() || 0
+    }))
+    .sort((first, second) => second.time - first.time)
+    .map((entry) => entry.conversation);
+}
+
+function sameConversationList(
+  current: SupportInboxConversation[],
+  next: SupportInboxConversation[]
+): boolean {
+  if (current.length !== next.length) return false;
+  for (let i = 0; i < current.length; i += 1) {
+    const a = current[i];
+    const b = next[i];
+    if (
+      a.id !== b.id ||
+      a.status !== b.status ||
+      a.guest_name !== b.guest_name ||
+      a.guest_email !== b.guest_email ||
+      a.customer_account_id !== b.customer_account_id ||
+      a.assigned_admin_user_id !== b.assigned_admin_user_id ||
+      a.assigned_admin_display_name !== b.assigned_admin_display_name ||
+      a.updated_at !== b.updated_at ||
+      a.last_message_at !== b.last_message_at ||
+      a.last_message_preview !== b.last_message_preview ||
+      a.last_message_author_kind !== b.last_message_author_kind
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameThread(
+  current: SupportAdminConversationThread | null,
+  next: SupportAdminConversationThread
+): boolean {
+  if (!current) return false;
+  if (
+    current.conversation.id !== next.conversation.id ||
+    current.conversation.status !== next.conversation.status ||
+    current.conversation.guest_name !== next.conversation.guest_name ||
+    current.conversation.guest_email !== next.conversation.guest_email ||
+    current.conversation.customer_account_id !== next.conversation.customer_account_id ||
+    current.conversation.assigned_admin_user_id !== next.conversation.assigned_admin_user_id ||
+    current.conversation.assigned_admin_display_name !==
+      next.conversation.assigned_admin_display_name ||
+    current.conversation.updated_at !== next.conversation.updated_at ||
+    current.messages.length !== next.messages.length
+  ) {
+    return false;
+  }
+  const lastA = current.messages[current.messages.length - 1];
+  const lastB = next.messages[next.messages.length - 1];
+  return lastA?.id === lastB?.id && lastA?.body === lastB?.body;
 }
 
 function mergeConversations(
@@ -61,12 +116,40 @@ function mergeConversations(
   return sortConversations([...byId.values()]);
 }
 
+function reconcileFirstPageRefresh(
+  current: SupportInboxConversation[],
+  firstPage: SupportInboxConversation[]
+): SupportInboxConversation[] {
+  if (firstPage.length === 0) {
+    return [];
+  }
+
+  const incomingIds = new Set(firstPage.map((conversation) => conversation.id));
+  const sortedPage = sortConversations(firstPage);
+  const oldestIncoming = sortedPage[sortedPage.length - 1];
+  const boundaryTime = parseApiTimestamp(
+    oldestIncoming.last_message_at || oldestIncoming.updated_at
+  ).getTime();
+
+  const preservedOlder = current.filter((conversation) => {
+    if (incomingIds.has(conversation.id)) {
+      return false;
+    }
+    const time = parseApiTimestamp(
+      conversation.last_message_at || conversation.updated_at
+    ).getTime();
+    return Number.isFinite(boundaryTime) && Number.isFinite(time) && time < boundaryTime;
+  });
+
+  return sortConversations([...firstPage, ...preservedOlder]);
+}
+
 function formatTimestamp(value: string | null): string {
   if (!value) {
     return "No activity yet";
   }
 
-  const date = new Date(value);
+  const date = parseApiTimestamp(value);
   return Number.isNaN(date.getTime())
     ? value
     : date.toLocaleString([], {
@@ -126,8 +209,11 @@ export function SupportInboxPanel({ canUpdate, currentAdminUserId }: SupportInbo
   const listInFlightRef = useRef(false);
   const loadMoreInFlightRef = useRef(false);
   const threadInFlightRef = useRef(false);
+  const replyInFlightRef = useRef(false);
   const nextCursorRef = useRef<number | null>(null);
+  const nextCursorTsRef = useRef<string | undefined>(undefined);
   const hasLoadedOlderPagesRef = useRef(false);
+  const hasInitializedRef = useRef(false);
 
   const [prevStatus, setPrevStatus] = useState(status);
   if (prevStatus !== status) {
@@ -160,8 +246,9 @@ export function SupportInboxPanel({ canUpdate, currentAdminUserId }: SupportInbo
     };
   }, []);
 
-  const setPaginationCursor = useCallback((cursor: number | null) => {
+  const setPaginationCursor = useCallback((cursor: number | null, cursorTs?: string) => {
     nextCursorRef.current = cursor;
+    nextCursorTsRef.current = cursor !== null ? cursorTs : undefined;
     setNextCursor(cursor);
   }, []);
 
@@ -182,6 +269,7 @@ export function SupportInboxPanel({ canUpdate, currentAdminUserId }: SupportInbo
       if (mode === "initial") {
         hasLoadedOlderPagesRef.current = false;
         nextCursorRef.current = null;
+        nextCursorTsRef.current = undefined;
       }
 
       return fetchAdminSupportConversations(
@@ -193,19 +281,35 @@ export function SupportInboxPanel({ canUpdate, currentAdminUserId }: SupportInbo
             return;
           }
 
+          const cursorTs =
+            page.next_cursor !== null
+              ? (page.items.find((item) => item.id === page.next_cursor)?.last_message_at ??
+                  page.items[page.items.length - 1]?.last_message_at) ||
+                undefined
+              : undefined;
+
           if (mode === "initial") {
+            hasInitializedRef.current = true;
             const next = sortConversations(page.items);
             setConversations(next);
-            setPaginationCursor(page.next_cursor);
+            setPaginationCursor(page.next_cursor, cursorTs);
             setSelectedConversationId((current) =>
               current !== null && next.some((conversation) => conversation.id === current)
                 ? current
                 : (next[0]?.id ?? null)
             );
           } else {
-            setConversations((current) => mergeConversations(current, page.items));
             if (!hasLoadedOlderPagesRef.current) {
-              setPaginationCursor(page.next_cursor);
+              const sorted = sortConversations(page.items);
+              setConversations((current) =>
+                sameConversationList(current, sorted) ? current : sorted
+              );
+              setPaginationCursor(page.next_cursor, cursorTs);
+            } else {
+              setConversations((current) => {
+                const reconciled = reconcileFirstPageRefresh(current, page.items);
+                return sameConversationList(current, reconciled) ? current : reconciled;
+              });
             }
           }
           setListError("");
@@ -230,6 +334,7 @@ export function SupportInboxPanel({ canUpdate, currentAdminUserId }: SupportInbo
 
   const loadMore = useCallback(async () => {
     const cursor = nextCursorRef.current;
+    const cursorTs = nextCursorTsRef.current;
     if (cursor === null || listInFlightRef.current || loadMoreInFlightRef.current) {
       return;
     }
@@ -243,16 +348,27 @@ export function SupportInboxPanel({ canUpdate, currentAdminUserId }: SupportInbo
 
     try {
       const page = await fetchAdminSupportConversations(
-        { before: cursor, limit: 50, status: status === "all" ? undefined : status },
+        {
+          before: cursor,
+          before_ts: cursorTs,
+          limit: 50,
+          status: status === "all" ? undefined : status
+        },
         controller.signal
       );
       if (controller.signal.aborted || !mountedRef.current) {
         return;
       }
 
+      const nextTs =
+        page.next_cursor !== null
+          ? (page.items.find((item) => item.id === page.next_cursor)?.last_message_at ??
+              page.items[page.items.length - 1]?.last_message_at) ||
+            undefined
+          : undefined;
       hasLoadedOlderPagesRef.current = true;
       setConversations((current) => mergeConversations(current, page.items));
-      setPaginationCursor(page.next_cursor);
+      setPaginationCursor(page.next_cursor, nextTs);
       setListError("");
     } catch (error) {
       if (!controller.signal.aborted && mountedRef.current) {
@@ -294,10 +410,11 @@ export function SupportInboxPanel({ canUpdate, currentAdminUserId }: SupportInbo
             return;
           }
 
-          setThread({
+          const normalized = {
             ...next,
             messages: [...next.messages].sort((first, second) => first.id - second.id)
-          });
+          };
+          setThread((current) => (sameThread(current, normalized) ? current : normalized));
           setThreadError("");
         })
         .catch((error) => {
@@ -320,7 +437,10 @@ export function SupportInboxPanel({ canUpdate, currentAdminUserId }: SupportInbo
 
   useEffect(() => {
     if (document.visibilityState === "visible") {
+      hasInitializedRef.current = true;
       void loadList("initial", true);
+    } else {
+      hasInitializedRef.current = false;
     }
   }, [loadList]);
 
@@ -337,6 +457,12 @@ export function SupportInboxPanel({ canUpdate, currentAdminUserId }: SupportInbo
   useEffect(() => {
     const poll = () => {
       if (document.visibilityState !== "visible") {
+        return;
+      }
+
+      if (!hasInitializedRef.current) {
+        hasInitializedRef.current = true;
+        void loadList("initial", true);
         return;
       }
 
@@ -441,12 +567,16 @@ export function SupportInboxPanel({ canUpdate, currentAdminUserId }: SupportInbo
 
   const sendReply = async (event?: FormEvent<HTMLFormElement>) => {
     event?.preventDefault();
+    if (replyInFlightRef.current) {
+      return;
+    }
     const body = replyDraft.trim();
     const conversationId = selectedConversationId;
     if (!canUpdate || conversationId === null || !body) {
       return;
     }
 
+    replyInFlightRef.current = true;
     setIsReplying(true);
     setThreadError("");
 
@@ -468,6 +598,7 @@ export function SupportInboxPanel({ canUpdate, currentAdminUserId }: SupportInbo
         setThreadError(errorText(error));
       }
     } finally {
+      replyInFlightRef.current = false;
       if (mountedRef.current) {
         setIsReplying(false);
       }

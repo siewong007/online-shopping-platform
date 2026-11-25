@@ -1,5 +1,5 @@
 export type SalesStatus = "confirmed" | "processing" | "paid" | "fulfilled" | "cancelled";
-export type SalesPaymentStatus = "unpaid" | "paid";
+export type SalesPaymentStatus = "unpaid" | "paid" | "refunded";
 
 export type SalesRecord = {
   order_id: number;
@@ -11,6 +11,8 @@ export type SalesRecord = {
   channel: string;
   sales_rep: string;
   discount_cents: number;
+  offer_discount_cents?: number;
+  manual_discount_cents?: number;
   tax_cents: number;
   total_cents: number;
   created_at: string;

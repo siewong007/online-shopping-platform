@@ -1,7 +1,9 @@
 import { type FormEvent, useState } from "react";
 
+import { ApiError } from "../../../shared/api/http";
 import { TurnstileSlot, useTurnstile } from "../../../shared/components/TurnstileSlot";
 import { normalizeError } from "../../../shared/notifications";
+import "../../dashboard/admin.css";
 import type { AdminAuthPayload, AdminLoginInput, AdminLoginResponse } from "../types";
 
 type AdminLoginScreenProps = {
@@ -32,7 +34,9 @@ export function AdminLoginScreen({
     setPrevChallengeToken(challengeToken);
     setCodeInput("");
     setUseRecoveryCode(false);
-    setFeedback(null);
+    if (challengeToken) {
+      setFeedback(null);
+    }
   }
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -71,10 +75,29 @@ export function AdminLoginScreen({
       const input = useRecoveryCode ? { recovery_code: verification } : { code: verification };
       await onVerify(input);
     } catch (error) {
-      setFeedback(
-        normalizeError(error, { operation: "two-factor verification", scope: "admin-auth" })
-          .userMessage
-      );
+      const normalized = normalizeError(error, {
+        operation: "two-factor verification",
+        scope: "admin-auth"
+      });
+      const detail =
+        error instanceof ApiError
+          ? `${error.technicalMessage ?? ""} ${error.message}`
+          : error instanceof Error
+            ? error.message
+            : "";
+      const isChallengeExhausted = /too many incorrect|start again|expired|challenge/i.test(detail);
+      if (isChallengeExhausted) {
+        setFeedback(
+          error instanceof ApiError && error.technicalMessage
+            ? error.technicalMessage
+            : normalized.userMessage
+        );
+        setCodeInput("");
+        setUseRecoveryCode(false);
+        onCancelChallenge?.();
+      } else {
+        setFeedback(normalized.userMessage);
+      }
     } finally {
       setIsSubmitting(false);
     }
@@ -101,8 +124,8 @@ export function AdminLoginScreen({
             <img src="/ekoway/ekoway-logo.jpeg" alt="" />
           </div>
           <div>
-            <p className="eyebrow">Internal Retail Tools</p>
-            <h1>OPT Console</h1>
+            <p className="eyebrow">Ekoway Hardware · 永光五金</p>
+            <h1>Ekoway Console</h1>
           </div>
         </div>
 
@@ -227,6 +250,10 @@ export function AdminLoginScreen({
                 ← Back to Storefront
               </button>
             </div>
+            <p className="admin-mfa-helper">
+              Forgot your staff password? A Super Admin can issue a temporary reset under Access
+              &rarr; Admin Users.
+            </p>
           </form>
         )}
       </section>

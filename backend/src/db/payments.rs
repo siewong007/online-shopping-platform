@@ -3,6 +3,13 @@ use anyhow::{Result, bail};
 use sqlx::PgPool;
 use std::collections::HashMap;
 
+pub(crate) fn is_gateway_provider(provider: &str) -> bool {
+    matches!(
+        provider.trim().to_ascii_lowercase().as_str(),
+        "hitpay" | "senangpay"
+    )
+}
+
 pub async fn fetch_payments(pool: &PgPool) -> Result<Vec<Payment>> {
     sqlx::query_as::<_, Payment>(
         r#"
@@ -13,6 +20,8 @@ pub async fn fetch_payments(pool: &PgPool) -> Result<Vec<Payment>> {
                COALESCE(meta.total_cents, orders.subtotal_cents) AS order_subtotal_cents,
                payments.idempotency_key,
                payments.amount_cents,
+               payments.amount_refunded_cents,
+               payments.provider,
                payments.method,
                payments.status,
                payments.reference,
@@ -24,6 +33,7 @@ pub async fn fetch_payments(pool: &PgPool) -> Result<Vec<Payment>> {
         JOIN orders ON orders.id = payments.order_id
         LEFT JOIN order_sales_meta meta ON meta.order_id = orders.id
         ORDER BY payments.created_at DESC, payments.id DESC
+        LIMIT 1000
         "#,
     )
     .fetch_all(pool)
@@ -35,6 +45,11 @@ pub async fn create_payment(pool: &PgPool, input: &CreatePaymentInput) -> Result
     let normalized = normalize_create_payment_input(input)?;
     let mut tx = pool.begin().await?;
 
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('payment_idem:' || $1))")
+        .bind(&normalized.idempotency_key)
+        .execute(&mut *tx)
+        .await?;
+
     let existing_payment = sqlx::query_as::<_, Payment>(
         r#"
         SELECT payments.id,
@@ -44,6 +59,8 @@ pub async fn create_payment(pool: &PgPool, input: &CreatePaymentInput) -> Result
                COALESCE(meta.total_cents, orders.subtotal_cents) AS order_subtotal_cents,
                payments.idempotency_key,
                payments.amount_cents,
+               payments.amount_refunded_cents,
+               payments.provider,
                payments.method,
                payments.status,
                payments.reference,
@@ -84,9 +101,9 @@ pub async fn create_payment(pool: &PgPool, input: &CreatePaymentInput) -> Result
         r#"
         WITH inserted AS (
             INSERT INTO payments
-                (order_id, idempotency_key, amount_cents, method, status, reference, notes, processed_at)
+                (order_id, idempotency_key, amount_cents, amount_refunded_cents, provider, method, status, reference, notes, processed_at)
             VALUES
-                ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $5 = 'Pending' THEN NULL ELSE now() END)
+                ($1, $2, $3, CASE WHEN $5 = 'Refunded' THEN $3 ELSE 0 END, 'manual', $4, $5, $6, $7, CASE WHEN $5 = 'Pending' THEN NULL ELSE now() END)
             RETURNING *
         )
         SELECT inserted.id,
@@ -96,6 +113,8 @@ pub async fn create_payment(pool: &PgPool, input: &CreatePaymentInput) -> Result
                COALESCE(meta.total_cents, orders.subtotal_cents) AS order_subtotal_cents,
                inserted.idempotency_key,
                inserted.amount_cents,
+               inserted.amount_refunded_cents,
+               inserted.provider,
                inserted.method,
                inserted.status,
                inserted.reference,
@@ -133,9 +152,9 @@ pub async fn update_payment(
     let normalized = normalize_update_payment_input(input)?;
     let mut tx = pool.begin().await?;
 
-    let existing = sqlx::query_as::<_, (i32, Option<String>)>(
+    let existing = sqlx::query_as::<_, (i32, Option<String>, String)>(
         r#"
-        SELECT order_id, processed_at::text
+        SELECT order_id, processed_at::text, provider
         FROM payments
         WHERE id = $1
         FOR UPDATE
@@ -145,9 +164,13 @@ pub async fn update_payment(
     .fetch_optional(&mut *tx)
     .await?;
 
-    let Some((order_id, processed_at)) = existing else {
+    let Some((order_id, processed_at, provider)) = existing else {
         bail!("Payment {payment_id} does not exist.");
     };
+
+    if is_gateway_provider(&provider) {
+        bail!("Gateway-managed payments cannot be edited directly.");
+    }
 
     validate_payment_capacity(
         &mut tx,
@@ -163,6 +186,7 @@ pub async fn update_payment(
         WITH updated AS (
             UPDATE payments
             SET amount_cents = $1,
+                amount_refunded_cents = CASE WHEN $3 = 'Refunded' THEN $1 ELSE 0 END,
                 method = $2,
                 status = $3,
                 reference = $4,
@@ -183,6 +207,8 @@ pub async fn update_payment(
                COALESCE(meta.total_cents, orders.subtotal_cents) AS order_subtotal_cents,
                updated.idempotency_key,
                updated.amount_cents,
+               updated.amount_refunded_cents,
+               updated.provider,
                updated.method,
                updated.status,
                updated.reference,
@@ -215,9 +241,9 @@ pub async fn update_payment(
 pub async fn delete_payment(pool: &PgPool, payment_id: i32) -> Result<()> {
     let mut tx = pool.begin().await?;
 
-    let order_id = sqlx::query_scalar::<_, i32>(
+    let row = sqlx::query_as::<_, (i32, String)>(
         r#"
-        SELECT order_id
+        SELECT order_id, provider
         FROM payments
         WHERE id = $1
         FOR UPDATE
@@ -227,9 +253,18 @@ pub async fn delete_payment(pool: &PgPool, payment_id: i32) -> Result<()> {
     .fetch_optional(&mut *tx)
     .await?;
 
-    let Some(order_id) = order_id else {
+    let Some((order_id, provider)) = row else {
         bail!("Payment {payment_id} does not exist.");
     };
+
+    if is_gateway_provider(&provider) {
+        bail!("Gateway-managed payments cannot be deleted.");
+    }
+
+    sqlx::query("DELETE FROM invoice_payments WHERE payment_id = $1")
+        .bind(payment_id)
+        .execute(&mut *tx)
+        .await?;
 
     sqlx::query(
         r#"
@@ -434,6 +469,27 @@ pub async fn begin_gateway_payment_with_currency(
     Ok(())
 }
 
+pub async fn cleanup_unbound_gateway_payment(
+    pool: &PgPool,
+    provider: &str,
+    order_id: i32,
+) -> Result<()> {
+    sqlx::query(
+        r#"
+        DELETE FROM payments
+        WHERE order_id = $1
+          AND provider = $2
+          AND provider_request_id = ''
+          AND status = 'Pending'
+        "#,
+    )
+    .bind(order_id)
+    .bind(provider.trim().to_ascii_lowercase())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 pub async fn bind_gateway_payment_request(
     pool: &PgPool,
     provider: &str,
@@ -484,26 +540,56 @@ pub async fn apply_gateway_payment_event(
     // Some(order id) when this call transitioned the payment to Captured — the exactly-once
     // receipt-email signal for the senangPay path.
     let idempotency_key = gateway_idempotency_key(provider, provider_order_id)?;
+    let provider_key = provider.trim().to_ascii_lowercase();
+    let txn_trimmed = transaction_id.trim();
+    let status_label = match status {
+        GatewayPaymentStatus::Pending => "Pending",
+        GatewayPaymentStatus::Captured => "Captured",
+        GatewayPaymentStatus::Failed => "Failed",
+    };
+    let event_key = format!(
+        "legacy:{}:{}:{}",
+        provider_order_id.trim(),
+        txn_trimmed,
+        status_label.to_ascii_lowercase()
+    );
     let mut tx = pool.begin().await?;
 
-    let (payment_id, order_id, current_status) = sqlx::query_as::<_, (i32, i32, String)>(
-        r#"
-        SELECT id, order_id, status
-        FROM payments
-        WHERE idempotency_key = $1
-        FOR UPDATE
-        "#,
-    )
-    .bind(&idempotency_key)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| anyhow::anyhow!("Unknown payment gateway order reference."))?;
+    let (payment_id, order_id, current_status, provider_request_id) =
+        sqlx::query_as::<_, (i32, i32, String, String)>(
+            r#"
+            SELECT id, order_id, status, provider_request_id
+            FROM payments
+            WHERE idempotency_key = $1
+            FOR UPDATE
+            "#,
+        )
+        .bind(&idempotency_key)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("Unknown payment gateway order reference."))?;
 
+    let duplicate = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM payment_gateway_events WHERE provider = $1 AND event_key = $2",
+    )
+    .bind(&provider_key)
+    .bind(&event_key)
+    .fetch_one(&mut *tx)
+    .await?
+        > 0;
+    if duplicate {
+        tx.commit().await?;
+        return Ok(None);
+    }
+
+    let is_terminal = matches!(current_status.as_str(), "Captured" | "Refunded" | "Void");
     let mut captured_now = false;
+    let mut outcome = "ignored-terminal";
     match status {
         GatewayPaymentStatus::Captured => {
-            if current_status != "Captured" {
+            if !is_terminal {
                 captured_now = true;
+                outcome = "captured";
                 let stock_note = resolve_late_paid_stock(&mut tx, order_id, payment_id).await?;
                 let notes = if stock_note.is_empty() {
                     message.to_string()
@@ -515,39 +601,41 @@ pub async fn apply_gateway_payment_event(
                 sqlx::query(
                     r#"
                     UPDATE payments
-                    SET status = 'Captured', reference = $1, notes = $2, processed_at = now(), updated_at = now()
+                    SET status = 'Captured',
+                        provider_payment_id = CASE WHEN $1 = '' THEN provider_payment_id ELSE $1 END,
+                        reference = $1,
+                        notes = $2,
+                        processed_at = now(),
+                        updated_at = now()
                     WHERE id = $3
                     "#,
                 )
-                .bind(transaction_id)
+                .bind(txn_trimmed)
                 .bind(notes)
                 .bind(payment_id)
                 .execute(&mut *tx)
                 .await?;
 
-                sqlx::query(
-                    r#"
-                    UPDATE order_sales_meta
-                    SET payment_status = 'paid', updated_at = now()
-                    WHERE order_id = $1
-                    "#,
-                )
-                .bind(order_id)
-                .execute(&mut *tx)
-                .await?;
+                sync_order_payment_status_for_payment(&mut tx, order_id, Some(payment_id)).await?;
             }
         }
         GatewayPaymentStatus::Failed => {
-            if current_status != "Captured" {
+            if !is_terminal {
+                outcome = "failed-stock-released";
                 release_unpaid_order_stock(&mut tx, order_id).await?;
                 sqlx::query(
                     r#"
                     UPDATE payments
-                    SET status = 'Failed', reference = $1, notes = $2, processed_at = now(), updated_at = now()
+                    SET status = 'Failed',
+                        provider_payment_id = CASE WHEN $1 = '' THEN provider_payment_id ELSE $1 END,
+                        reference = $1,
+                        notes = $2,
+                        processed_at = now(),
+                        updated_at = now()
                     WHERE id = $3
                     "#,
                 )
-                .bind(transaction_id)
+                .bind(txn_trimmed)
                 .bind(message)
                 .bind(payment_id)
                 .execute(&mut *tx)
@@ -555,7 +643,8 @@ pub async fn apply_gateway_payment_event(
             }
         }
         GatewayPaymentStatus::Pending => {
-            if current_status != "Captured" {
+            if !is_terminal {
+                outcome = "pending";
                 sqlx::query(
                     r#"
                     UPDATE payments
@@ -563,7 +652,7 @@ pub async fn apply_gateway_payment_event(
                     WHERE id = $3
                     "#,
                 )
-                .bind(transaction_id)
+                .bind(txn_trimmed)
                 .bind(message)
                 .bind(payment_id)
                 .execute(&mut *tx)
@@ -571,6 +660,28 @@ pub async fn apply_gateway_payment_event(
             }
         }
     }
+
+    sqlx::query(
+        r#"
+        INSERT INTO payment_gateway_events
+            (payment_id, provider, event_key, provider_request_id, provider_payment_id,
+             event_status, payload_sha256, outcome)
+        VALUES ($1, $2, $3, $4, $5, $6, '', $7)
+        "#,
+    )
+    .bind(payment_id)
+    .bind(&provider_key)
+    .bind(&event_key)
+    .bind(if provider_request_id.is_empty() {
+        provider_order_id.trim()
+    } else {
+        provider_request_id.as_str()
+    })
+    .bind(txn_trimmed)
+    .bind(status_label)
+    .bind(outcome)
+    .execute(&mut *tx)
+    .await?;
 
     tx.commit().await?;
     Ok(captured_now.then_some(order_id))
@@ -640,8 +751,9 @@ pub async fn apply_verified_gateway_payment_event(
         !existing_payment_id.is_empty() && existing_payment_id != event.provider_payment_id.trim();
     let failed_then_captured =
         current_status == "Failed" && event.status == GatewayPaymentStatus::Captured;
-    let terminal_status_blocked = matches!(current_status.as_str(), "Captured" | "Refunded")
-        && event.status != GatewayPaymentStatus::Captured;
+    let terminal_status_blocked =
+        matches!(current_status.as_str(), "Captured" | "Refunded" | "Void")
+            && event.status != GatewayPaymentStatus::Captured;
     if payment_id_mismatch && !failed_then_captured && !terminal_status_blocked {
         bail!("Gateway event payment identifier does not match the payment.");
     }
@@ -662,11 +774,12 @@ pub async fn apply_verified_gateway_payment_event(
         });
     }
 
+    let is_terminal = matches!(current_status.as_str(), "Captured" | "Refunded" | "Void");
     let mut captured_now = false;
     let mut outcome = "ignored-terminal";
     match event.status {
         GatewayPaymentStatus::Captured => {
-            if current_status != "Captured" && current_status != "Refunded" {
+            if !is_terminal {
                 let stock_note = resolve_late_paid_stock(&mut tx, order_id, payment_id).await?;
                 let notes = if stock_note.is_empty() {
                     event.message.trim().to_string()
@@ -688,18 +801,13 @@ pub async fn apply_verified_gateway_payment_event(
                 .bind(payment_id)
                 .execute(&mut *tx)
                 .await?;
-                sqlx::query(
-                    "UPDATE order_sales_meta SET payment_status = 'paid', updated_at = now() WHERE order_id = $1",
-                )
-                .bind(order_id)
-                .execute(&mut *tx)
-                .await?;
+                sync_order_payment_status_for_payment(&mut tx, order_id, Some(payment_id)).await?;
                 outcome = "captured";
                 captured_now = true;
             }
         }
         GatewayPaymentStatus::Failed => {
-            if current_status != "Captured" && current_status != "Refunded" {
+            if !is_terminal {
                 release_unpaid_order_stock(&mut tx, order_id).await?;
                 sqlx::query(
                     r#"
@@ -718,7 +826,7 @@ pub async fn apply_verified_gateway_payment_event(
             }
         }
         GatewayPaymentStatus::Pending => {
-            if current_status != "Captured" && current_status != "Refunded" {
+            if !is_terminal {
                 sqlx::query(
                     "UPDATE payments SET status = 'Pending', notes = $1, updated_at = now() WHERE id = $2",
                 )
@@ -858,9 +966,9 @@ pub async fn prepare_gateway_refund(
     if payment.status != "Captured" && payment.status != "Refunded" {
         bail!("Only a captured payment can be refunded.");
     }
-    let existing = sqlx::query_as::<_, (i64, i32, String, String)>(
+    let existing = sqlx::query_as::<_, (i64, i32, i32, String, String)>(
         r#"
-        SELECT id, amount_cents, status, provider_refund_id
+        SELECT id, payment_id, amount_cents, status, provider_refund_id
         FROM payment_refunds
         WHERE provider = $1 AND idempotency_key = $2
         FOR UPDATE
@@ -870,7 +978,12 @@ pub async fn prepare_gateway_refund(
     .bind(idempotency_key)
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some((refund_id, existing_amount, status, provider_refund_id)) = existing {
+    if let Some((refund_id, existing_payment_id, existing_amount, status, provider_refund_id)) =
+        existing
+    {
+        if existing_payment_id != payment_id {
+            bail!("Refund idempotency key belongs to another payment.");
+        }
         if requested_amount_cents.is_some_and(|amount| amount != existing_amount) {
             bail!("Refund idempotency key is already associated with a different amount.");
         }
@@ -885,7 +998,32 @@ pub async fn prepare_gateway_refund(
         });
     }
 
-    let remaining = payment.amount_cents - payment.amount_refunded_cents;
+    let has_unknown_refund = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM payment_refunds WHERE payment_id = $1 AND status = 'Unknown')",
+    )
+    .bind(payment_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if has_unknown_refund {
+        bail!(
+            "A previous refund attempt for this payment has an uncertain outcome; reconcile it before issuing another refund."
+        );
+    }
+
+    let pending_refund_cents = sqlx::query_scalar::<_, i64>(
+        "SELECT COALESCE(SUM(amount_cents), 0)::bigint FROM payment_refunds WHERE payment_id = $1 AND status = 'Pending'",
+    )
+    .bind(payment_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let remaining = i32::try_from(
+        (i64::from(payment.amount_cents)
+            - i64::from(payment.amount_refunded_cents)
+            - pending_refund_cents)
+            .max(0),
+    )
+    .unwrap_or(0);
     let amount_cents = requested_amount_cents.unwrap_or(remaining);
     if amount_cents <= 0 || amount_cents > remaining {
         bail!("Refund amount exceeds the refundable payment balance.");
@@ -928,9 +1066,25 @@ pub async fn complete_gateway_refund(
     currency: &str,
 ) -> Result<()> {
     let mut tx = pool.begin().await?;
-    let (payment_id, expected_amount, expected_currency, refund_status) =
-        sqlx::query_as::<_, (i32, i32, String, String)>(
-            "SELECT payment_id, amount_cents, currency, status FROM payment_refunds WHERE id = $1 FOR UPDATE",
+    let payment_id =
+        sqlx::query_scalar::<_, i32>("SELECT payment_id FROM payment_refunds WHERE id = $1")
+            .bind(refund_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("Unknown refund request."))?;
+
+    // Lock `payments` before `payment_refunds` to match `prepare_gateway_refund` and prevent AB-BA deadlocks.
+    let (order_id, expected_payment_id, paid_cents, refunded_cents) =
+        sqlx::query_as::<_, (i32, String, i32, i32)>(
+            "SELECT order_id, provider_payment_id, amount_cents, amount_refunded_cents FROM payments WHERE id = $1 FOR UPDATE",
+        )
+        .bind(payment_id)
+        .fetch_one(&mut *tx)
+        .await?;
+
+    let (expected_amount, expected_currency, refund_status) =
+        sqlx::query_as::<_, (i32, String, String)>(
+            "SELECT amount_cents, currency, status FROM payment_refunds WHERE id = $1 FOR UPDATE",
         )
         .bind(refund_id)
         .fetch_optional(&mut *tx)
@@ -943,13 +1097,6 @@ pub async fn complete_gateway_refund(
     if refund_status != "Pending" {
         bail!("Refund is not pending and cannot be completed.");
     }
-    let (expected_payment_id, paid_cents, refunded_cents) =
-        sqlx::query_as::<_, (String, i32, i32)>(
-            "SELECT provider_payment_id, amount_cents, amount_refunded_cents FROM payments WHERE id = $1 FOR UPDATE",
-        )
-        .bind(payment_id)
-        .fetch_one(&mut *tx)
-        .await?;
     if provider_refund_id.trim().is_empty()
         || expected_payment_id != provider_payment_id.trim()
         || expected_amount != amount_cents
@@ -983,6 +1130,106 @@ pub async fn complete_gateway_refund(
     .bind(payment_id)
     .execute(&mut *tx)
     .await?;
+    sync_order_payment_status_for_payment(&mut tx, order_id, Some(payment_id)).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn settle_reconciled_gateway_refunds(
+    pool: &PgPool,
+    payment_id: i32,
+    provider_refunded_cents: Option<i32>,
+    provider_reports_refunded: bool,
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    let (order_id, paid_cents, local_refunded_cents) = sqlx::query_as::<_, (i32, i32, i32)>(
+        "SELECT order_id, amount_cents, amount_refunded_cents FROM payments WHERE id = $1 FOR UPDATE",
+    )
+    .bind(payment_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| anyhow::anyhow!("Payment {payment_id} does not exist."))?;
+
+    let unresolved = sqlx::query_as::<_, (i64, i32)>(
+        r#"
+        SELECT id, amount_cents
+        FROM payment_refunds
+        WHERE payment_id = $1 AND status IN ('Unknown', 'Pending')
+        ORDER BY id
+        FOR UPDATE
+        "#,
+    )
+    .bind(payment_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    if unresolved.is_empty() {
+        tx.commit().await?;
+        return Ok(());
+    }
+
+    let target_refunded = if let Some(provider_total) = provider_refunded_cents {
+        provider_total
+    } else if provider_reports_refunded {
+        paid_cents
+    } else {
+        tx.commit().await?;
+        return Ok(());
+    };
+
+    if target_refunded == local_refunded_cents && provider_refunded_cents == Some(0) {
+        sqlx::query(
+            r#"
+            UPDATE payment_refunds
+            SET status = 'Failed',
+                failure_reason = CASE
+                    WHEN failure_reason = '' THEN 'Reconciled with provider: no refund recorded.'
+                    ELSE failure_reason
+                END,
+                updated_at = now()
+            WHERE payment_id = $1 AND status IN ('Unknown', 'Pending')
+            "#,
+        )
+        .bind(payment_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        return Ok(());
+    }
+
+    let delta = target_refunded - local_refunded_cents;
+    let unresolved_sum: i64 = unresolved.iter().map(|(_, amt)| i64::from(*amt)).sum();
+    if delta > 0 && target_refunded <= paid_cents && i64::from(delta) == unresolved_sum {
+        sqlx::query(
+            r#"
+            UPDATE payment_refunds
+            SET status = 'Succeeded',
+                failure_reason = '',
+                updated_at = now()
+            WHERE payment_id = $1 AND status IN ('Unknown', 'Pending')
+            "#,
+        )
+        .bind(payment_id)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            r#"
+            UPDATE payments
+            SET amount_refunded_cents = $1,
+                status = CASE WHEN $1 = amount_cents THEN 'Refunded' ELSE 'Captured' END,
+                updated_at = now()
+            WHERE id = $2
+            "#,
+        )
+        .bind(target_refunded)
+        .bind(payment_id)
+        .execute(&mut *tx)
+        .await?;
+
+        sync_order_payment_status_for_payment(&mut tx, order_id, Some(payment_id)).await?;
+    }
+
     tx.commit().await?;
     Ok(())
 }
@@ -1021,11 +1268,14 @@ async fn sync_order_payment_status_for_payment(
     order_id: i32,
     triggering_payment_id: Option<i32>,
 ) -> Result<()> {
-    let state = sqlx::query_as::<_, (i32, String, bool)>(
+    let state = sqlx::query_as::<_, (i32, String, bool, bool, String, String)>(
         r#"
         SELECT COALESCE(meta.total_cents, orders.subtotal_cents),
                COALESCE(meta.payment_status, 'unpaid'),
-               orders.stock_released_at IS NOT NULL
+               orders.stock_released_at IS NOT NULL,
+               orders.offers_released_at IS NOT NULL,
+               orders.fulfillment_status,
+               COALESCE(meta.status, 'confirmed')
         FROM orders
         LEFT JOIN order_sales_meta meta ON meta.order_id = orders.id
         WHERE orders.id = $1
@@ -1036,49 +1286,206 @@ async fn sync_order_payment_status_for_payment(
     .fetch_optional(&mut **tx)
     .await?;
 
-    let Some((order_total_cents, current_payment_status, stock_released)) = state else {
+    let Some((
+        order_total_cents,
+        current_payment_status,
+        stock_released,
+        offers_released,
+        fulfillment_status,
+        sales_status,
+    )) = state
+    else {
         return Ok(());
     };
 
-    let captured_sum = sqlx::query_scalar::<_, i64>(
+    let is_canceled = fulfillment_status == "canceled" || sales_status == "cancelled";
+
+    let (net_captured_sum, any_refunded) = sqlx::query_as::<_, (i64, bool)>(
         r#"
-        SELECT COALESCE(SUM(amount_cents), 0)
+        SELECT
+            COALESCE(SUM(GREATEST(amount_cents - amount_refunded_cents, 0)) FILTER (WHERE status = 'Captured'), 0),
+            COALESCE(BOOL_OR(status = 'Refunded' OR amount_refunded_cents > 0), FALSE)
         FROM payments
-        WHERE order_id = $1 AND status = 'Captured'
+        WHERE order_id = $1
         "#,
     )
     .bind(order_id)
     .fetch_one(&mut **tx)
     .await?;
 
-    if captured_sum >= i64::from(order_total_cents) && order_total_cents > 0 {
-        if current_payment_status != "paid" {
-            sqlx::query(
-                "UPDATE order_sales_meta SET payment_status = 'paid', updated_at = now() WHERE order_id = $1",
-            )
-            .bind(order_id)
-            .execute(&mut **tx)
-            .await?;
-        }
-        if stock_released && let Some(payment_id) = triggering_payment_id {
-            let _ = resolve_late_paid_stock(tx, order_id, payment_id).await?;
-        }
-    } else if captured_sum == 0 && current_payment_status == "paid" && order_total_cents > 0 {
-        let has_refunded = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM payments WHERE order_id = $1 AND status = 'Refunded')",
+    let manual_invoice_paid: i64 = sqlx::query_scalar::<_, Option<i64>>(
+        r#"
+        SELECT SUM(ip.amount_cents)::bigint
+        FROM invoice_payments ip
+        JOIN invoices i ON i.id = ip.invoice_id
+        WHERE i.order_id = $1
+          AND i.voided_at IS NULL
+          AND ip.payment_id IS NULL
+        "#,
+    )
+    .bind(order_id)
+    .fetch_one(&mut **tx)
+    .await?
+    .unwrap_or(0);
+
+    let total_collected = net_captured_sum + manual_invoice_paid;
+
+    let next_payment_status =
+        if total_collected >= i64::from(order_total_cents) && order_total_cents > 0 {
+            "paid"
+        } else if total_collected == 0 && any_refunded {
+            "refunded"
+        } else if total_collected > 0 {
+            "partial"
+        } else {
+            "unpaid"
+        };
+
+    if next_payment_status != current_payment_status {
+        sqlx::query(
+            "UPDATE order_sales_meta SET payment_status = $2, updated_at = now() WHERE order_id = $1",
         )
         .bind(order_id)
-        .fetch_one(&mut **tx)
+        .bind(next_payment_status)
+        .execute(&mut **tx)
         .await?;
-        if !has_refunded {
-            sqlx::query(
-                "UPDATE order_sales_meta SET payment_status = 'unpaid', updated_at = now() WHERE order_id = $1",
-            )
-            .bind(order_id)
-            .execute(&mut **tx)
-            .await?;
-        }
     }
+
+    if next_payment_status == "paid" {
+        if !is_canceled {
+            crate::db::orders::award_order_loyalty_if_needed(tx, order_id).await?;
+        }
+        if (stock_released || offers_released || is_canceled)
+            && let Some(payment_id) = triggering_payment_id
+        {
+            let stock_note = resolve_late_paid_stock(tx, order_id, payment_id).await?;
+            if !stock_note.is_empty() {
+                sqlx::query(
+                    r#"
+                    UPDATE payments
+                    SET notes = CASE
+                            WHEN btrim(notes) = '' THEN $2
+                            WHEN POSITION($2 IN notes) > 0 THEN notes
+                            ELSE btrim(notes) || ' ' || $2
+                        END,
+                        updated_at = now()
+                    WHERE id = $1
+                    "#,
+                )
+                .bind(payment_id)
+                .bind(&stock_note)
+                .execute(&mut **tx)
+                .await?;
+            }
+        }
+    } else if matches!(next_payment_status, "refunded" | "unpaid") {
+        crate::db::orders::reverse_order_loyalty_on_full_refund(tx, order_id).await?;
+    }
+
+    sync_active_invoice_payments(tx, order_id).await?;
+
+    Ok(())
+}
+
+async fn sync_active_invoice_payments(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    order_id: i32,
+) -> Result<()> {
+    let invoice = sqlx::query_as::<_, (i32, i32)>(
+        r#"
+        SELECT id, total_cents
+        FROM invoices
+        WHERE order_id = $1
+          AND voided_at IS NULL
+        FOR UPDATE
+        "#,
+    )
+    .bind(order_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+
+    let Some((invoice_id, invoice_total_cents)) = invoice else {
+        return Ok(());
+    };
+
+    sqlx::query(
+        r#"
+        DELETE FROM invoice_payments ip
+        WHERE ip.invoice_id = $1
+          AND ip.payment_id IS NOT NULL
+          AND NOT EXISTS (
+              SELECT 1
+              FROM payments p
+              WHERE p.id = ip.payment_id
+                AND p.status = 'Captured'
+                AND p.amount_cents - p.amount_refunded_cents > 0
+          )
+        "#,
+    )
+    .bind(invoice_id)
+    .execute(&mut **tx)
+    .await?;
+
+    let manual_invoice_paid: i64 = sqlx::query_scalar::<_, Option<i64>>(
+        r#"
+        SELECT SUM(amount_cents)::bigint
+        FROM invoice_payments
+        WHERE invoice_id = $1
+          AND payment_id IS NULL
+        "#,
+    )
+    .bind(invoice_id)
+    .fetch_one(&mut **tx)
+    .await?
+    .unwrap_or(0);
+
+    let mut remaining = (i64::from(invoice_total_cents.max(0)) - manual_invoice_paid).max(0);
+    let captured_payments = sqlx::query_as::<_, (i32, i32, String)>(
+        r#"
+        SELECT id, GREATEST(amount_cents - amount_refunded_cents, 0) AS net_cents, method
+        FROM payments
+        WHERE order_id = $1
+          AND status = 'Captured'
+          AND amount_cents - amount_refunded_cents > 0
+        ORDER BY id
+        "#,
+    )
+    .bind(order_id)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    for (payment_id, net_cents, method) in captured_payments {
+        let applied = i32::try_from(i64::from(net_cents).min(remaining)).unwrap_or(0);
+        if applied <= 0 {
+            sqlx::query("DELETE FROM invoice_payments WHERE invoice_id = $1 AND payment_id = $2")
+                .bind(invoice_id)
+                .bind(payment_id)
+                .execute(&mut **tx)
+                .await?;
+            continue;
+        }
+        remaining -= i64::from(applied);
+        sqlx::query(
+            r#"
+            INSERT INTO invoice_payments (invoice_id, payment_id, amount_cents, method, note)
+            VALUES ($1, $2, $3, $4, 'Synced from recorded order payments')
+            ON CONFLICT (invoice_id, payment_id) WHERE payment_id IS NOT NULL DO UPDATE
+            SET amount_cents = EXCLUDED.amount_cents,
+                method = EXCLUDED.method
+            "#,
+        )
+        .bind(invoice_id)
+        .bind(payment_id)
+        .bind(applied)
+        .bind(method)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    sqlx::query("UPDATE invoices SET updated_at = now() WHERE id = $1")
+        .bind(invoice_id)
+        .execute(&mut **tx)
+        .await?;
 
     Ok(())
 }
@@ -1105,24 +1512,7 @@ async fn release_unpaid_order_stock(
     if !eligible {
         return Ok(false);
     }
-    sqlx::query(
-        r#"
-        UPDATE products
-        SET stock_quantity = products.stock_quantity + quantities.quantity
-        FROM (
-            SELECT product_id, SUM(quantity)::integer AS quantity
-            FROM order_items WHERE order_id = $1 GROUP BY product_id
-        ) quantities
-        WHERE products.id = quantities.product_id
-        "#,
-    )
-    .bind(order_id)
-    .execute(&mut **tx)
-    .await?;
-    sqlx::query("UPDATE orders SET stock_released_at = now() WHERE id = $1")
-        .bind(order_id)
-        .execute(&mut **tx)
-        .await?;
+    crate::db::orders::release_order_offers_and_stock(tx, order_id).await?;
     Ok(true)
 }
 
@@ -1131,15 +1521,64 @@ async fn resolve_late_paid_stock(
     order_id: i32,
     payment_id: i32,
 ) -> Result<String> {
-    let released = sqlx::query_scalar::<_, bool>(
-        "SELECT stock_released_at IS NOT NULL FROM orders WHERE id = $1 FOR UPDATE",
-    )
-    .bind(order_id)
-    .fetch_one(&mut **tx)
-    .await?;
-    if !released {
-        return Ok(String::new());
+    let (stock_released, offers_released, fulfillment_status, sales_status) =
+        sqlx::query_as::<_, (bool, bool, String, String)>(
+            r#"
+            SELECT orders.stock_released_at IS NOT NULL,
+                   orders.offers_released_at IS NOT NULL,
+                   orders.fulfillment_status,
+                   COALESCE(meta.status, 'confirmed')
+            FROM orders
+            LEFT JOIN order_sales_meta meta ON meta.order_id = orders.id
+            WHERE orders.id = $1
+            FOR UPDATE OF orders
+            "#,
+        )
+        .bind(order_id)
+        .fetch_one(&mut **tx)
+        .await?;
+
+    if fulfillment_status == "canceled" || sales_status == "cancelled" {
+        sqlx::query(
+            r#"
+            INSERT INTO payment_stock_exceptions (order_id, payment_id, kind, details)
+            VALUES ($1, $2, 'late-payment-on-canceled-order',
+                    'Payment arrived after this order was canceled. Refund or manual resolution is required.')
+            ON CONFLICT (payment_id, kind) DO NOTHING
+            "#,
+        )
+        .bind(order_id)
+        .bind(payment_id)
+        .execute(&mut **tx)
+        .await?;
+        return Ok("PAID CANCELED-ORDER EXCEPTION: payment arrived after this order was canceled; refund or manual resolution is required.".to_string());
     }
+
+    let mut notes = Vec::new();
+
+    if offers_released {
+        let offer_ok = reacquire_released_offers(tx, order_id).await?;
+        if !offer_ok {
+            sqlx::query(
+                r#"
+                INSERT INTO payment_stock_exceptions (order_id, payment_id, kind, details)
+                VALUES ($1, $2, 'late-payment-offer-limit-exceeded',
+                        'Late payment arrived after an applied promotion or voucher reached its redemption limit.')
+                ON CONFLICT (payment_id, kind) DO NOTHING
+                "#,
+            )
+            .bind(order_id)
+            .bind(payment_id)
+            .execute(&mut **tx)
+            .await?;
+            notes.push("OFFER EXCEPTION: an applied promotion or voucher reached its redemption limit before this late payment arrived.");
+        }
+    }
+
+    if !stock_released {
+        return Ok(notes.join(" "));
+    }
+
     let quantities = sqlx::query_as::<_, (i32, i64)>(
         "SELECT product_id, SUM(quantity) FROM order_items WHERE order_id = $1 GROUP BY product_id ORDER BY product_id",
     )
@@ -1187,7 +1626,7 @@ async fn resolve_late_paid_stock(
         .bind(order_id)
         .execute(&mut **tx)
         .await?;
-        Ok("Stock was safely re-reserved after this late payment.".to_string())
+        notes.push("Stock was safely re-reserved after this late payment.");
     } else {
         sqlx::query(
             r#"
@@ -1201,8 +1640,83 @@ async fn resolve_late_paid_stock(
         .bind(payment_id)
         .execute(&mut **tx)
         .await?;
-        Ok("PAID STOCK EXCEPTION: stock had been released and could not be re-reserved; manual resolution is required.".to_string())
+        notes.push("PAID STOCK EXCEPTION: stock had been released and could not be re-reserved; manual resolution is required.");
     }
+
+    Ok(notes.join(" "))
+}
+
+async fn reacquire_released_offers(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    order_id: i32,
+) -> Result<bool> {
+    let redemptions = sqlx::query_as::<_, (Option<i32>, Option<i32>)>(
+        r#"
+        SELECT promotion_id, voucher_id
+        FROM order_offer_redemptions
+        WHERE order_id = $1
+        "#,
+    )
+    .bind(order_id)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    let mut all_within_limit = true;
+    for (promotion_id, voucher_id) in redemptions {
+        if let Some(promotion_id) = promotion_id {
+            let incremented = sqlx::query(
+                r#"
+                UPDATE promotions
+                SET redemption_count = redemption_count + 1,
+                    updated_at = now()
+                WHERE id = $1
+                  AND (max_redemptions IS NULL OR redemption_count < max_redemptions)
+                "#,
+            )
+            .bind(promotion_id)
+            .execute(&mut **tx)
+            .await?;
+            if incremented.rows_affected() == 0 {
+                sqlx::query(
+                    "UPDATE promotions SET redemption_count = redemption_count + 1, updated_at = now() WHERE id = $1",
+                )
+                .bind(promotion_id)
+                .execute(&mut **tx)
+                .await?;
+                all_within_limit = false;
+            }
+        }
+        if let Some(voucher_id) = voucher_id {
+            let incremented = sqlx::query(
+                r#"
+                UPDATE vouchers
+                SET redemption_count = redemption_count + 1,
+                    updated_at = now()
+                WHERE id = $1
+                  AND (max_redemptions IS NULL OR redemption_count < max_redemptions)
+                "#,
+            )
+            .bind(voucher_id)
+            .execute(&mut **tx)
+            .await?;
+            if incremented.rows_affected() == 0 {
+                sqlx::query(
+                    "UPDATE vouchers SET redemption_count = redemption_count + 1, updated_at = now() WHERE id = $1",
+                )
+                .bind(voucher_id)
+                .execute(&mut **tx)
+                .await?;
+                all_within_limit = false;
+            }
+        }
+    }
+
+    sqlx::query("UPDATE orders SET offers_released_at = NULL WHERE id = $1")
+        .bind(order_id)
+        .execute(&mut **tx)
+        .await?;
+
+    Ok(all_within_limit)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1334,9 +1848,11 @@ async fn validate_payment_capacity(
     status: &str,
     excluding_payment_id: Option<i32>,
 ) -> Result<()> {
-    let order_total_cents = sqlx::query_scalar::<_, i32>(
+    let order_row = sqlx::query_as::<_, (i32, String, String)>(
         r#"
-        SELECT COALESCE(meta.total_cents, orders.subtotal_cents)
+        SELECT COALESCE(meta.total_cents, orders.subtotal_cents),
+               orders.fulfillment_status,
+               COALESCE(meta.status, 'confirmed')
         FROM orders
         LEFT JOIN order_sales_meta meta ON meta.order_id = orders.id
         WHERE orders.id = $1
@@ -1347,7 +1863,7 @@ async fn validate_payment_capacity(
     .fetch_optional(&mut **tx)
     .await?;
 
-    let Some(order_total_cents) = order_total_cents else {
+    let Some((order_total_cents, fulfillment_status, sales_status)) = order_row else {
         bail!("Order {order_id} does not exist.");
     };
 
@@ -1355,9 +1871,13 @@ async fn validate_payment_capacity(
         return Ok(());
     }
 
+    if fulfillment_status == "canceled" || sales_status == "cancelled" {
+        bail!("Cannot record a captured payment for a canceled order.");
+    }
+
     let captured_total_cents = sqlx::query_scalar::<_, i64>(
         r#"
-        SELECT COALESCE(SUM(amount_cents), 0)
+        SELECT COALESCE(SUM(GREATEST(amount_cents - amount_refunded_cents, 0)), 0)
         FROM payments
         WHERE order_id = $1
           AND status = 'Captured'
@@ -1369,7 +1889,22 @@ async fn validate_payment_capacity(
     .fetch_one(&mut **tx)
     .await?;
 
-    let next_total = captured_total_cents + i64::from(amount_cents);
+    let manual_invoice_paid: i64 = sqlx::query_scalar::<_, Option<i64>>(
+        r#"
+        SELECT SUM(ip.amount_cents)::bigint
+        FROM invoice_payments ip
+        JOIN invoices i ON i.id = ip.invoice_id
+        WHERE i.order_id = $1
+          AND i.voided_at IS NULL
+          AND ip.payment_id IS NULL
+        "#,
+    )
+    .bind(order_id)
+    .fetch_one(&mut **tx)
+    .await?
+    .unwrap_or(0);
+
+    let next_total = captured_total_cents + manual_invoice_paid + i64::from(amount_cents);
     if next_total > i64::from(order_total_cents) {
         bail!("Captured payments cannot exceed the order total.");
     }
@@ -1402,6 +1937,8 @@ mod payment_tests {
             order_subtotal_cents: 12_500,
             idempotency_key: "pay-42-capture-1".to_string(),
             amount_cents: 12_500,
+            amount_refunded_cents: 0,
+            provider: "manual".to_string(),
             method: "Card".to_string(),
             status: "Captured".to_string(),
             reference: "ch_123".to_string(),

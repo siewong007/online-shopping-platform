@@ -21,7 +21,10 @@ pub struct AdminMfaRecoveryCodes {
 #[derive(Debug, Deserialize)]
 pub struct AdminMfaDisableInput {
     pub password: String,
-    pub code: String,
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub recovery_code: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

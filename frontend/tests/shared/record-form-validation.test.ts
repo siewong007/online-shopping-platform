@@ -67,4 +67,15 @@ describe("record form validation", () => {
       })
     ).toEqual({});
   });
+
+  test("validates email controls without needing a custom regex pattern", () => {
+    const emailFields: RecordFormField<{ email: string }>[] = [
+      { label: "Email", name: "email", required: true, type: "email" }
+    ];
+
+    expect(validateRecordFields(emailFields, { email: "not-an-email" })).toEqual({
+      email: "Email must be a valid email address."
+    });
+    expect(validateRecordFields(emailFields, { email: "alice@example.com" })).toEqual({});
+  });
 });

@@ -8,6 +8,7 @@ import {
 } from "react";
 
 import { intlLocaleFor, useI18n } from "../../../i18n/LanguageContext";
+import { parseApiTimestamp } from "../../../shared/formatters";
 import { TurnstileSlot, useTurnstile } from "../../../shared/components/TurnstileSlot";
 import { fetchMe as fetchCustomerMe } from "../../customer_auth/api/customerAuthApi";
 import {
@@ -31,7 +32,9 @@ const MAX_MESSAGE_LENGTH = 2_000;
 type ChatLoadState = "idle" | "loading" | "ready" | "error" | "expired";
 
 type SupportChatWidgetProps = {
+  customerAuthVersion?: number;
   customerEmail: string;
+  defaultOpen?: boolean;
   isSuppressed?: boolean;
 };
 
@@ -40,7 +43,7 @@ function isUnauthorized(error: unknown): boolean {
 }
 
 function formatMessageTime(value: string, locale: string): string {
-  const date = new Date(value);
+  const date = parseApiTimestamp(value);
   return Number.isNaN(date.getTime())
     ? ""
     : date.toLocaleString(locale, {
@@ -55,10 +58,15 @@ function sortMessages(messages: SupportMessage[]): SupportMessage[] {
   return [...messages].sort((first, second) => first.id - second.id);
 }
 
-export function SupportChatWidget({ customerEmail, isSuppressed = false }: SupportChatWidgetProps) {
+export function SupportChatWidget({
+  customerAuthVersion = 0,
+  customerEmail,
+  defaultOpen = false,
+  isSuppressed = false
+}: SupportChatWidgetProps) {
   const { lang, t } = useI18n();
   const locale = intlLocaleFor(lang);
-  const [isOpen, setIsOpen] = useState(false);
+  const [isOpen, setIsOpen] = useState(defaultOpen);
   const [conversation, setConversation] = useState<SupportConversation | null>(null);
   const [messages, setMessages] = useState<SupportMessage[]>([]);
   const [loadState, setLoadState] = useState<ChatLoadState>("idle");
@@ -82,13 +90,22 @@ export function SupportChatWidget({ customerEmail, isSuppressed = false }: Suppo
   const threadRef = useRef<HTMLOListElement>(null);
   const messagesRef = useRef<SupportMessage[]>([]);
   const latestMessageIdRef = useRef(0);
-  const isOpenRef = useRef(false);
-  const shouldFocusAfterOpenRef = useRef(false);
+  const loadStateRef = useRef<ChatLoadState>("idle");
+  const isOpenRef = useRef(defaultOpen);
+  const shouldFocusAfterOpenRef = useRef(defaultOpen);
   const resumeAbortRef = useRef<AbortController | null>(null);
   const resumeInFlightRef = useRef(false);
   const pollInFlightRef = useRef(false);
+  const didInitialOpenHydrateRef = useRef(false);
+  const isStartingRef = useRef(false);
+  const isSendingRef = useRef(false);
   const hasHydratedCollapsedPollRef = useRef(false);
   const mountedRef = useRef(true);
+
+  const guestOrderPrefix = guestOrderNumber.trim()
+    ? `Guest order #${guestOrderNumber.trim()}\n\n`
+    : "";
+  const maxInitialMessageLength = Math.max(0, MAX_MESSAGE_LENGTH - guestOrderPrefix.length);
 
   const replaceMessages = useCallback((next: SupportMessage[]) => {
     const byId = new Map(next.map((message) => [message.id, message]));
@@ -131,15 +148,20 @@ export function SupportChatWidget({ customerEmail, isSuppressed = false }: Suppo
     []
   );
 
+  const updateLoadState = useCallback((next: ChatLoadState) => {
+    loadStateRef.current = next;
+    setLoadState(next);
+  }, []);
+
   const recoverFromExpiredSession = useCallback(() => {
     setSupportAuthToken(null);
     hasHydratedCollapsedPollRef.current = false;
     setHasUnread(false);
     setConversation(null);
     replaceMessages([]);
-    setLoadState("expired");
+    updateLoadState("expired");
     setError(t("support.error.sessionExpired"));
-  }, [replaceMessages, t]);
+  }, [replaceMessages, t, updateLoadState]);
 
   const messageForError = useCallback(
     (caught: unknown) => {
@@ -155,8 +177,10 @@ export function SupportChatWidget({ customerEmail, isSuppressed = false }: Suppo
     if (!getSupportAuthToken()) {
       setConversation(null);
       replaceMessages([]);
-      setLoadState("ready");
-      setError("");
+      if (loadStateRef.current !== "expired") {
+        updateLoadState("ready");
+        setError("");
+      }
       return;
     }
 
@@ -168,7 +192,7 @@ export function SupportChatWidget({ customerEmail, isSuppressed = false }: Suppo
     const controller = new AbortController();
     resumeAbortRef.current?.abort();
     resumeAbortRef.current = controller;
-    setLoadState("loading");
+    updateLoadState("loading");
     setError("");
 
     try {
@@ -183,7 +207,8 @@ export function SupportChatWidget({ customerEmail, isSuppressed = false }: Suppo
 
       setConversation(nextConversation);
       replaceMessages(nextMessages);
-      setLoadState("ready");
+      hasHydratedCollapsedPollRef.current = true;
+      updateLoadState("ready");
     } catch (caught) {
       if (controller.signal.aborted || !mountedRef.current) {
         return;
@@ -194,7 +219,7 @@ export function SupportChatWidget({ customerEmail, isSuppressed = false }: Suppo
         return;
       }
 
-      setLoadState("error");
+      updateLoadState("error");
       setError(messageForError(caught));
     } finally {
       if (resumeAbortRef.current === controller) {
@@ -202,7 +227,7 @@ export function SupportChatWidget({ customerEmail, isSuppressed = false }: Suppo
       }
       resumeInFlightRef.current = false;
     }
-  }, [messageForError, recoverFromExpiredSession, replaceMessages]);
+  }, [messageForError, recoverFromExpiredSession, replaceMessages, updateLoadState]);
 
   const closePanel = useCallback(() => {
     isOpenRef.current = false;
@@ -226,17 +251,39 @@ export function SupportChatWidget({ customerEmail, isSuppressed = false }: Suppo
 
   useEffect(() => {
     mountedRef.current = true;
+    if (defaultOpen && !didInitialOpenHydrateRef.current) {
+      didInitialOpenHydrateRef.current = true;
+      void loadExistingConversation();
+    }
     return () => {
       mountedRef.current = false;
       resumeAbortRef.current?.abort();
     };
-  }, []);
+  }, [defaultOpen, loadExistingConversation]);
+
+  useEffect(() => {
+    loadStateRef.current = loadState;
+    messagesRef.current = messages;
+    latestMessageIdRef.current = messages.at(-1)?.id ?? 0;
+  }, [loadState, messages]);
 
   const [prevCustomerEmail, setPrevCustomerEmail] = useState(customerEmail);
   if (prevCustomerEmail !== customerEmail) {
     setPrevCustomerEmail(customerEmail);
     if (!guestEmail && customerEmail) {
       setGuestEmail(customerEmail);
+    }
+  }
+
+  const [prevCustomerAuthVersion, setPrevCustomerAuthVersion] = useState(customerAuthVersion);
+  if (prevCustomerAuthVersion !== customerAuthVersion) {
+    setPrevCustomerAuthVersion(customerAuthVersion);
+    if (!getSupportAuthToken() && conversation?.customer_account_id != null) {
+      setConversation(null);
+      setMessages([]);
+      setHasUnread(false);
+      setError("");
+      setLoadState("ready");
     }
   }
 
@@ -310,6 +357,10 @@ export function SupportChatWidget({ customerEmail, isSuppressed = false }: Suppo
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [closePanel, isOpen]);
 
+  const conversationId = conversation?.id ?? null;
+  const conversationStatus = conversation?.status ?? null;
+  const lastScrolledKeyRef = useRef<string>("");
+
   const pollMessages = useCallback(
     async (signal: AbortSignal, markCollapsedRepliesAsUnread = true): Promise<boolean> => {
       if (pollInFlightRef.current || !getSupportAuthToken()) {
@@ -319,11 +370,22 @@ export function SupportChatWidget({ customerEmail, isSuppressed = false }: Suppo
       pollInFlightRef.current = true;
 
       try {
-        const incoming = await fetchSupportMessages(
-          latestMessageIdRef.current || undefined,
-          signal
-        );
+        const [nextConversation, incoming] = await Promise.all([
+          fetchSupportConversation(signal),
+          fetchSupportMessages(latestMessageIdRef.current || undefined, signal)
+        ]);
         if (!signal.aborted && mountedRef.current) {
+          setConversation((current) =>
+            current &&
+            current.id === nextConversation.id &&
+            current.status === nextConversation.status &&
+            current.updated_at === nextConversation.updated_at &&
+            current.last_message_at === nextConversation.last_message_at &&
+            current.assigned_admin_user_id === nextConversation.assigned_admin_user_id &&
+            current.assigned_admin_display_name === nextConversation.assigned_admin_display_name
+              ? current
+              : nextConversation
+          );
           appendMessages(incoming, markCollapsedRepliesAsUnread);
           return true;
         }
@@ -349,19 +411,18 @@ export function SupportChatWidget({ customerEmail, isSuppressed = false }: Suppo
   );
 
   useEffect(() => {
-    if (!isOpen || isSuppressed || !conversation) {
+    if (!isOpen || isSuppressed || conversationId === null || conversationStatus === "closed") {
       return;
     }
 
     const controller = new AbortController();
     const poll = () => {
-      if (document.visibilityState === "visible") {
+      if (document.visibilityState === "visible" && !resumeInFlightRef.current) {
         void pollMessages(controller.signal);
       }
     };
     const onVisibilityChange = () => poll();
 
-    poll();
     const interval = window.setInterval(poll, 5_000);
     document.addEventListener("visibilitychange", onVisibilityChange);
 
@@ -370,10 +431,10 @@ export function SupportChatWidget({ customerEmail, isSuppressed = false }: Suppo
       document.removeEventListener("visibilitychange", onVisibilityChange);
       controller.abort();
     };
-  }, [conversation, isOpen, isSuppressed, pollMessages]);
+  }, [conversationId, conversationStatus, isOpen, isSuppressed, pollMessages]);
 
   useEffect(() => {
-    if (isOpen || isSuppressed || !getSupportAuthToken()) {
+    if (isOpen || isSuppressed || !getSupportAuthToken() || conversationStatus === "closed") {
       return;
     }
 
@@ -401,18 +462,31 @@ export function SupportChatWidget({ customerEmail, isSuppressed = false }: Suppo
       document.removeEventListener("visibilitychange", onVisibilityChange);
       controller.abort();
     };
-  }, [isOpen, isSuppressed, pollMessages]);
+  }, [conversationId, conversationStatus, isOpen, isSuppressed, pollMessages]);
 
   useEffect(() => {
-    if (!isOpen || !conversation || !threadRef.current) {
+    if (!isOpen || conversationId === null || !threadRef.current) {
+      if (!isOpen) {
+        lastScrolledKeyRef.current = "";
+      }
       return;
     }
 
+    const lastMessageId = messages[messages.length - 1]?.id ?? 0;
+    const nextScrollKey = `${conversationId}:${messages.length}:${lastMessageId}`;
+    if (lastScrolledKeyRef.current === nextScrollKey) {
+      return;
+    }
+    lastScrolledKeyRef.current = nextScrollKey;
     threadRef.current.scrollTop = threadRef.current.scrollHeight;
-  }, [conversation, isOpen, messages]);
+  }, [conversationId, isOpen, messages]);
 
   const startConversation = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (isStartingRef.current) {
+      return;
+    }
+
     const name = guestName.trim();
     const email = guestEmail.trim().toLowerCase();
     const message = initialMessage.trim();
@@ -428,11 +502,18 @@ export function SupportChatWidget({ customerEmail, isSuppressed = false }: Suppo
       return;
     }
 
+    const body = orderNumber ? `Guest order #${orderNumber}\n\n${message}` : message;
+    if (body.length > MAX_MESSAGE_LENGTH) {
+      setError(t("support.error.generic"));
+      return;
+    }
+
     if (turnstile.isConfigured && !turnstile.token) {
       setError(t("support.error.turnstilePending"));
       return;
     }
 
+    isStartingRef.current = true;
     setIsStarting(true);
     setError("");
 
@@ -441,7 +522,7 @@ export function SupportChatWidget({ customerEmail, isSuppressed = false }: Suppo
         {
           guest_name: name,
           guest_email: email,
-          message: orderNumber ? `Guest order #${orderNumber}\n\n${message}` : message
+          message: body
         },
         turnstile.token
       );
@@ -451,7 +532,7 @@ export function SupportChatWidget({ customerEmail, isSuppressed = false }: Suppo
       }
 
       setSupportAuthToken(response.token);
-      hasHydratedCollapsedPollRef.current = false;
+      hasHydratedCollapsedPollRef.current = true;
       setConversation(response.conversation);
       replaceMessages(response.messages);
       setInitialMessage("");
@@ -464,6 +545,7 @@ export function SupportChatWidget({ customerEmail, isSuppressed = false }: Suppo
       }
       setError(messageForError(caught));
     } finally {
+      isStartingRef.current = false;
       if (mountedRef.current) {
         setIsStarting(false);
       }
@@ -471,6 +553,10 @@ export function SupportChatWidget({ customerEmail, isSuppressed = false }: Suppo
   };
 
   const sendMessage = async () => {
+    if (isSendingRef.current) {
+      return;
+    }
+
     const body = draft.trim();
 
     if (!body) {
@@ -488,6 +574,7 @@ export function SupportChatWidget({ customerEmail, isSuppressed = false }: Suppo
       return;
     }
 
+    isSendingRef.current = true;
     setIsSending(true);
     setError("");
 
@@ -511,6 +598,7 @@ export function SupportChatWidget({ customerEmail, isSuppressed = false }: Suppo
       }
       setError(messageForError(caught));
     } finally {
+      isSendingRef.current = false;
       if (mountedRef.current) {
         setIsSending(false);
       }
@@ -538,6 +626,16 @@ export function SupportChatWidget({ customerEmail, isSuppressed = false }: Suppo
         recoverFromExpiredSession();
         return;
       }
+      if (caught instanceof ApiError && caught.status === 400 && getSupportAuthToken()) {
+        try {
+          const latest = await fetchSupportConversation();
+          if (mountedRef.current) {
+            setConversation(latest);
+          }
+        } catch {
+          // Preserve original error message if refresh also fails.
+        }
+      }
       setError(messageForError(caught));
     } finally {
       if (mountedRef.current) {
@@ -553,7 +651,7 @@ export function SupportChatWidget({ customerEmail, isSuppressed = false }: Suppo
     }
 
     setError("");
-    setLoadState("ready");
+    updateLoadState("ready");
   };
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -658,7 +756,24 @@ export function SupportChatWidget({ customerEmail, isSuppressed = false }: Suppo
               </ol>
 
               {isConversationClosed ? (
-                <p className="support-chat-closed-note">{t("support.closed")}</p>
+                <div className="support-chat-closed-state">
+                  <p className="support-chat-closed-note">{t("support.closed")}</p>
+                  <button
+                    className="support-chat-start-form__submit"
+                    onClick={() => {
+                      setSupportAuthToken(null);
+                      setConversation(null);
+                      replaceMessages([]);
+                      hasHydratedCollapsedPollRef.current = false;
+                      setHasUnread(false);
+                      setError("");
+                      setLoadState("idle");
+                    }}
+                    type="button"
+                  >
+                    {t("support.startNewConversation")}
+                  </button>
+                </div>
               ) : (
                 <div className="support-chat-composer">
                   <label htmlFor="support-chat-message">{t("support.message")}</label>
@@ -742,7 +857,7 @@ export function SupportChatWidget({ customerEmail, isSuppressed = false }: Suppo
                 <span>{t("support.firstMessage")}</span>
                 <textarea
                   disabled={isStarting}
-                  maxLength={MAX_MESSAGE_LENGTH}
+                  maxLength={maxInitialMessageLength}
                   onChange={(event) => setInitialMessage(event.target.value)}
                   placeholder={t("support.firstMessagePlaceholder")}
                   ref={initialMessageRef}

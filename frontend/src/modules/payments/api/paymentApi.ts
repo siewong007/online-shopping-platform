@@ -1,6 +1,13 @@
 import { fallbackPayments } from "../../../data/fallback";
 import { deleteJson, fetchJson, postJson, putJson } from "../../../shared/api/http";
-import type { CreatePaymentInput, Payment, UpdatePaymentInput } from "../types";
+import type {
+  CreatePaymentInput,
+  GatewayReconciliationResult,
+  GatewayRefundResult,
+  Payment,
+  RefundPaymentInput,
+  UpdatePaymentInput
+} from "../types";
 
 export function fetchPayments(): Promise<Payment[]> {
   return fetchJson("/api/admin/payments", fallbackPayments);
@@ -16,4 +23,21 @@ export function updatePayment(paymentId: number, input: UpdatePaymentInput): Pro
 
 export function deletePayment(paymentId: number): Promise<void> {
   return deleteJson(`/api/admin/payments/${paymentId}`);
+}
+
+export function reconcilePayment(paymentId: number): Promise<GatewayReconciliationResult> {
+  return postJson<Record<string, never>, GatewayReconciliationResult>(
+    `/api/admin/payments/${paymentId}/reconcile`,
+    {}
+  );
+}
+
+export function refundPayment(
+  paymentId: number,
+  input: RefundPaymentInput
+): Promise<GatewayRefundResult> {
+  return postJson<RefundPaymentInput, GatewayRefundResult>(
+    `/api/admin/payments/${paymentId}/refund`,
+    input
+  );
 }

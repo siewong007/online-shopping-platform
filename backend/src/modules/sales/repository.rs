@@ -10,8 +10,9 @@ pub async fn fetch_sales(
     pool: &PgPool,
     limit: i64,
     before: Option<i32>,
+    q: Option<&str>,
 ) -> Result<Vec<SalesRecord>> {
-    crate::db::fetch_sales(pool, limit, before).await
+    crate::db::fetch_sales(pool, limit, before, q).await
 }
 
 pub async fn update_sales_details(

@@ -40,9 +40,10 @@ pub async fn fetch_customer_portal_profiles(
     pool: &PgPool,
     limit: Option<i64>,
     before: Option<i32>,
+    q: Option<&str>,
 ) -> Result<Paged<CustomerPortalProfile>> {
     let limit = limit.unwrap_or(DEFAULT_LIST_LIMIT).clamp(1, MAX_LIST_LIMIT);
-    let mut items = repository::fetch_customer_portal_profiles(pool, limit + 1, before).await?;
+    let mut items = repository::fetch_customer_portal_profiles(pool, limit + 1, before, q).await?;
     let has_more = items.len() > limit as usize;
     if has_more {
         items.truncate(limit as usize);
@@ -62,23 +63,18 @@ pub async fn lookup_customer_portal(
     order_id: i32,
     source_ip: &str,
 ) -> Result<CustomerLookupPayload, HttpError> {
-    let (attempts_for_email, attempts_from_ip) =
-        repository::count_recent_portal_lookup_attempts(pool, email, source_ip)
-            .await
-            .map_err(|error| {
-                map_public_query_error("customer lookup throttle check failed", error)
-            })?;
-    if attempts_for_email >= MAX_PORTAL_LOOKUPS_PER_EMAIL_10_MINUTES
-        || attempts_from_ip >= MAX_PORTAL_LOOKUPS_PER_IP_10_MINUTES
-    {
+    let allowed = repository::check_and_record_portal_lookup_attempt(
+        pool,
+        email,
+        source_ip,
+        MAX_PORTAL_LOOKUPS_PER_EMAIL_10_MINUTES,
+        MAX_PORTAL_LOOKUPS_PER_IP_10_MINUTES,
+    )
+    .await
+    .map_err(|error| map_public_query_error("customer lookup throttle check failed", error))?;
+    if !allowed {
         return Err(portal_lookup_rate_limit_error());
     }
-    // Counted before ownership verification so misses burn the same budget as hits.
-    repository::record_portal_lookup_attempt(pool, email, source_ip)
-        .await
-        .map_err(|error| {
-            map_public_query_error("customer lookup attempt recording failed", error)
-        })?;
 
     let owns_order = repository::verify_customer_order_ownership(pool, email, order_id)
         .await
@@ -155,19 +151,18 @@ pub async fn membership(
     pool: &PgPool,
     identity: &CustomerIdentity,
 ) -> Result<MembershipPayload, HttpError> {
-    let profile = repository::fetch_membership_profile(pool, identity.customer_account_id)
-        .await
-        .map_err(map_membership_error)?
-        .ok_or_else(|| {
-            (
-                StatusCode::NOT_FOUND,
-                "No membership profile is linked to this account.".to_string(),
-            )
-        })?;
+    let (profile_opt, tiers) = tokio::try_join!(
+        repository::fetch_membership_profile(pool, identity.customer_account_id),
+        repository::fetch_membership_tiers(pool),
+    )
+    .map_err(map_membership_error)?;
 
-    let tiers = repository::fetch_membership_tiers(pool)
-        .await
-        .map_err(map_membership_error)?;
+    let profile = profile_opt.ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            "No membership profile is linked to this account.".to_string(),
+        )
+    })?;
 
     let current_tier = tiers
         .iter()
@@ -202,13 +197,11 @@ pub async fn benefits(
     pool: &PgPool,
     identity: &CustomerIdentity,
 ) -> Result<MembershipBenefitsPayload, HttpError> {
-    let profile = repository::fetch_membership_profile(pool, identity.customer_account_id)
-        .await
-        .map_err(map_membership_error)?;
-
-    let tiers = repository::fetch_membership_tiers_with_benefits(pool)
-        .await
-        .map_err(map_membership_error)?;
+    let (profile, tiers) = tokio::try_join!(
+        repository::fetch_membership_profile(pool, identity.customer_account_id),
+        repository::fetch_membership_tiers_with_benefits(pool),
+    )
+    .map_err(map_membership_error)?;
 
     Ok(MembershipBenefitsPayload {
         current_tier: profile.map(|profile| profile.membership_tier),

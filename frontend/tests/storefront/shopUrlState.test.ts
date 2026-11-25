@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  buildAdminTabSearch,
   buildShopFilterSearch,
+  consumePasswordResetToken,
   DEFAULT_SHOP_FILTER_STATE,
+  parseAdminTabSearch,
   parseShopFilterSearch,
   type ShopFilterState
 } from "../../src/app/routing";
@@ -44,5 +47,26 @@ describe("shop URL filter serialization and parsing", () => {
       "?payment_return=hitpay&category=old&q=stale"
     );
     expect(encoded).toBe("?payment_return=hitpay&category=tools");
+  });
+});
+
+describe("admin tab URL state and password reset token extraction", () => {
+  test("serializes and parses valid admin tabs while omitting overview", () => {
+    expect(parseAdminTabSearch("")).toBe("overview");
+    expect(parseAdminTabSearch("?tab=invalid")).toBe("overview");
+    expect(parseAdminTabSearch("?tab=invoices")).toBe("invoices");
+    expect(buildAdminTabSearch("overview", "?tab=invoices&keep=1")).toBe("?keep=1");
+    expect(buildAdminTabSearch("invoices", "")).toBe("?tab=invoices");
+  });
+
+  test("extracts reset_token once while preserving remaining query params", () => {
+    expect(consumePasswordResetToken("?reset_token=abc123&category=paint")).toEqual({
+      token: "abc123",
+      search: "category=paint"
+    });
+    expect(consumePasswordResetToken("?category=paint")).toEqual({
+      token: null,
+      search: "category=paint"
+    });
   });
 });

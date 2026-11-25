@@ -1,3 +1,8 @@
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex as StdMutex, OnceLock},
+};
+
 use anyhow::{Result, bail};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -7,6 +12,7 @@ use chacha20poly1305::{
 };
 use rand::{RngCore, rngs::OsRng};
 use sqlx::PgPool;
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::{
     db,
@@ -15,6 +21,32 @@ use crate::{
     modules::mfa::dto,
     security,
 };
+
+fn challenge_verify_lock(token_hash: &str) -> Arc<AsyncMutex<()>> {
+    static LOCKS: OnceLock<StdMutex<HashMap<String, Arc<AsyncMutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
+    let mut guard = map.lock().expect("mfa challenge lock map");
+    if guard.len() > 2048 {
+        guard.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
+    guard
+        .entry(token_hash.to_string())
+        .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+        .clone()
+}
+
+fn mfa_disable_lock(user_id: i32) -> Arc<AsyncMutex<()>> {
+    static LOCKS: OnceLock<StdMutex<HashMap<i32, Arc<AsyncMutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
+    let mut guard = map.lock().expect("mfa disable lock map");
+    if guard.len() > 2048 {
+        guard.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
+    guard
+        .entry(user_id)
+        .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+        .clone()
+}
 
 const CHALLENGE_TOKEN_BYTES: usize = 32;
 const LOGIN_CHALLENGE_SECONDS: i64 = 300;
@@ -285,10 +317,10 @@ pub async fn confirm_enrollment(
         ));
     }
 
-    let Some((challenge_id, Some(ciphertext), Some(nonce))) =
-        sqlx::query_as::<_, (uuid::Uuid, Option<Vec<u8>>, Option<Vec<u8>>)>(
+    let Some((challenge_id, attempts, Some(ciphertext), Some(nonce))) =
+        sqlx::query_as::<_, (uuid::Uuid, i16, Option<Vec<u8>>, Option<Vec<u8>>)>(
             r#"
-            SELECT id, secret_ciphertext, nonce
+            SELECT id, attempts, secret_ciphertext, nonce
             FROM admin_mfa_challenges
             WHERE admin_user_id = $1
               AND purpose = 'enrollment'
@@ -310,57 +342,130 @@ pub async fn confirm_enrollment(
         ));
     };
 
+    if attempts >= 5 {
+        return Err((
+            axum::http::StatusCode::BAD_REQUEST,
+            "Too many incorrect codes. Start enrollment again.".to_string(),
+        ));
+    }
+
     let secret =
         decrypt_secret(key, &ciphertext, &nonce).map_err(map_mfa_error("enrollment confirm"))?;
     let totp = build_totp(&secret, None, "enrollment".to_string())
         .map_err(map_mfa_error("enrollment confirm"))?;
-    if verify_totp_code(&totp, code).is_none() {
+    let Some(matched_step) = verify_totp_code(&totp, code) else {
+        let exhausted = db::record_admin_mfa_challenge_attempt(pool, challenge_id)
+            .await
+            .map_err(map_mfa_error("enrollment confirm"))?;
         return Err((
             axum::http::StatusCode::BAD_REQUEST,
-            "That code did not match. Check your authenticator and try again.".to_string(),
+            if exhausted {
+                "Too many incorrect codes. Start enrollment again.".to_string()
+            } else {
+                "That code did not match. Check your authenticator and try again.".to_string()
+            },
         ));
+    };
+
+    let recovery_codes = (0..RECOVERY_CODE_COUNT)
+        .map(|_| generate_recovery_code())
+        .collect::<Vec<_>>();
+    let mut hashes = Vec::with_capacity(RECOVERY_CODE_COUNT);
+    for recovery_code in &recovery_codes {
+        let hash = security::hash_password_async(recovery_code.clone())
+            .await
+            .map_err(map_mfa_error("enrollment confirm"))?;
+        hashes.push(hash);
     }
 
-    if !db::consume_admin_mfa_challenge(pool, challenge_id)
+    let bearer_token_hash = security::sha256_hex(bearer_token.as_bytes());
+    let mut tx = pool
+        .begin()
         .await
-        .map_err(map_mfa_error("enrollment confirm"))?
-    {
+        .map_err(|e| map_mfa_error("enrollment confirm")(e.into()))?;
+
+    let consumed = sqlx::query(
+        r#"
+        UPDATE admin_mfa_challenges
+        SET consumed_at = now()
+        WHERE id = $1
+          AND consumed_at IS NULL
+          AND expires_at > now()
+          AND attempts < 5
+        "#,
+    )
+    .bind(challenge_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| map_mfa_error("enrollment confirm")(e.into()))?;
+
+    if consumed.rows_affected() != 1 {
         return Err((
             axum::http::StatusCode::BAD_REQUEST,
             "No pending multi-factor enrollment. Start enrollment again.".to_string(),
         ));
     }
-    db::upsert_admin_factor(pool, identity.user_id, &ciphertext, &nonce)
-        .await
-        .map_err(map_mfa_error("enrollment confirm"))?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO admin_mfa_factors
+            (admin_user_id, secret_ciphertext, nonce, key_version, last_accepted_step)
+        VALUES ($1, $2, $3, 1, $4)
+        ON CONFLICT (admin_user_id) DO UPDATE
+        SET secret_ciphertext = EXCLUDED.secret_ciphertext,
+            nonce = EXCLUDED.nonce,
+            key_version = EXCLUDED.key_version,
+            last_accepted_step = EXCLUDED.last_accepted_step,
+            enrolled_at = now(),
+            disabled_at = NULL
+        "#,
+    )
+    .bind(identity.user_id)
+    .bind(&ciphertext)
+    .bind(&nonce)
+    .bind(matched_step)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| map_mfa_error("enrollment confirm")(e.into()))?;
+
     // The session that proved possession during enrollment counts as verified; revoke any other
     // pre-MFA sessions so they cannot bypass the newly enabled factor.
     sqlx::query("UPDATE admin_sessions SET mfa_verified_at = now() WHERE token = $1")
-        .bind(bearer_token)
-        .execute(pool)
+        .bind(&bearer_token_hash)
+        .execute(&mut *tx)
         .await
-        .map_err(anyhow::Error::from)
-        .map_err(map_mfa_error("enrollment confirm"))?;
+        .map_err(|e| map_mfa_error("enrollment confirm")(e.into()))?;
     sqlx::query("DELETE FROM admin_sessions WHERE admin_user_id = $1 AND token <> $2")
         .bind(identity.user_id)
-        .bind(bearer_token)
-        .execute(pool)
+        .bind(&bearer_token_hash)
+        .execute(&mut *tx)
         .await
-        .map_err(anyhow::Error::from)
-        .map_err(map_mfa_error("enrollment confirm"))?;
+        .map_err(|e| map_mfa_error("enrollment confirm")(e.into()))?;
 
-    let recovery_codes = (0..RECOVERY_CODE_COUNT)
-        .map(|_| generate_recovery_code())
-        .collect::<Vec<_>>();
-    let hashes = recovery_codes
-        .iter()
-        .map(|code| security::hash_password(code))
-        .collect::<Result<Vec<_>>>()
-        .map_err(map_mfa_error("enrollment confirm"))?;
-    db::insert_admin_recovery_codes(pool, identity.user_id, &hashes)
+    sqlx::query(
+        "DELETE FROM admin_mfa_recovery_codes WHERE admin_user_id = $1 AND used_at IS NULL",
+    )
+    .bind(identity.user_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| map_mfa_error("enrollment confirm")(e.into()))?;
+
+    for code_hash in &hashes {
+        sqlx::query(
+            "INSERT INTO admin_mfa_recovery_codes (admin_user_id, code_hash) VALUES ($1, $2)",
+        )
+        .bind(identity.user_id)
+        .bind(code_hash)
+        .execute(&mut *tx)
         .await
-        .map_err(map_mfa_error("enrollment confirm"))?;
+        .map_err(|e| map_mfa_error("enrollment confirm")(e.into()))?;
+    }
 
+    tx.commit()
+        .await
+        .map_err(|e| map_mfa_error("enrollment confirm")(e.into()))?;
+
+    audit_event(pool, &identity.username, "enrolled").await;
     Ok(dto::AdminMfaRecoveryCodes { recovery_codes })
 }
 
@@ -370,6 +475,20 @@ pub async fn disable_factor(
     config: &MfaConfig,
     input: &dto::AdminMfaDisableInput,
 ) -> Result<(), HttpError> {
+    let lock = mfa_disable_lock(identity.user_id);
+    let _guard = lock.lock().await;
+
+    let throttle_key = format!("mfadisable:{}", identity.username);
+    let (failures, _) = db::count_recent_admin_login_failures(pool, &throttle_key, "self")
+        .await
+        .map_err(map_mfa_error("disable"))?;
+    if failures >= 5 {
+        return Err((
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            "Too many failed multi-factor confirmation attempts. Try again later.".to_string(),
+        ));
+    }
+
     let key = config.encryption_key().map_err(map_mfa_error("disable"))?;
     let factor = db::fetch_active_admin_factor(pool, identity.user_id)
         .await
@@ -384,30 +503,224 @@ pub async fn disable_factor(
         .map_err(map_mfa_error("disable"))?;
     let totp =
         build_totp(&secret, None, "disable".to_string()).map_err(map_mfa_error("disable"))?;
-    if verify_totp_code(&totp, &input.code).is_none() {
-        return Err((
-            axum::http::StatusCode::BAD_REQUEST,
-            "That code did not match. Multi-factor authentication stays enabled.".to_string(),
-        ));
+
+    let mut code_ok = false;
+    let mut matched_recovery_id: Option<i32> = None;
+    if let Some(code) = input
+        .code
+        .as_deref()
+        .map(str::trim)
+        .filter(|code| !code.is_empty())
+    {
+        code_ok = verify_totp_code(&totp, code).is_some_and(|step| {
+            factor
+                .last_accepted_step
+                .is_none_or(|accepted| step > accepted)
+        });
+    } else if let Some(recovery) = input
+        .recovery_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|recovery| !recovery.is_empty() && recovery.len() <= 64)
+    {
+        let candidates = db::fetch_unused_admin_recovery_hashes(pool, identity.user_id)
+            .await
+            .map_err(map_mfa_error("disable"))?;
+        for (row_id, hash) in candidates {
+            if security::verify_password_async(recovery.to_string(), hash)
+                .await
+                .map_err(map_mfa_error("disable"))?
+            {
+                matched_recovery_id = Some(row_id);
+                code_ok = true;
+                break;
+            }
+        }
     }
 
-    // Re-authentication before disable, mirroring password changes elsewhere.
-    let verified = db::fetch_admin_user_by_username(pool, &identity.username)
+    // Re-authentication before disable, checking both factors before returning a uniform error
+    // so an attacker cannot probe TOTP/recovery code and password independently.
+    let admin_user = db::fetch_admin_user_by_username(pool, &identity.username)
         .await
         .map_err(map_mfa_error("disable"))?
-        .filter(|user| user.is_active)
-        .is_some_and(|user| security::verify_password(&input.password, &user.password_hash));
-    if !verified {
+        .filter(|user| user.is_active);
+    let active_hash = admin_user.map(|user| user.password_hash);
+    let password_ok = input.password.len() <= 128
+        && security::verify_password_or_dummy_async(input.password.clone(), active_hash)
+            .await
+            .map_err(map_mfa_error("disable"))?;
+
+    if !code_ok || !password_ok {
+        let _ = db::record_admin_login_failure(pool, &throttle_key, "self").await;
         return Err((
             axum::http::StatusCode::BAD_REQUEST,
-            "Password confirmation failed. Multi-factor authentication stays enabled.".to_string(),
+            "Password or authenticator code did not match. Multi-factor authentication stays enabled."
+                .to_string(),
         ));
     }
 
-    db::disable_admin_factor(pool, identity.user_id)
+    let mut tx = pool
+        .begin()
         .await
-        .map_err(map_mfa_error("disable"))?;
+        .map_err(|e| map_mfa_error("disable")(e.into()))?;
+
+    if let Some(row_id) = matched_recovery_id {
+        let consumed = sqlx::query(
+            "UPDATE admin_mfa_recovery_codes SET used_at = now() WHERE id = $1 AND used_at IS NULL",
+        )
+        .bind(row_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| map_mfa_error("disable")(e.into()))?;
+        if consumed.rows_affected() != 1 {
+            return Err((
+                axum::http::StatusCode::BAD_REQUEST,
+                "Password or authenticator code did not match. Multi-factor authentication stays enabled."
+                    .to_string(),
+            ));
+        }
+    }
+
+    sqlx::query(
+        r#"
+        UPDATE admin_mfa_factors
+        SET disabled_at = now()
+        WHERE admin_user_id = $1
+          AND disabled_at IS NULL
+        "#,
+    )
+    .bind(identity.user_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| map_mfa_error("disable")(e.into()))?;
+
+    sqlx::query("DELETE FROM admin_mfa_recovery_codes WHERE admin_user_id = $1")
+        .bind(identity.user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| map_mfa_error("disable")(e.into()))?;
+
+    sqlx::query(
+        r#"
+        UPDATE admin_mfa_challenges
+        SET consumed_at = now()
+        WHERE admin_user_id = $1
+          AND consumed_at IS NULL
+        "#,
+    )
+    .bind(identity.user_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| map_mfa_error("disable")(e.into()))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| map_mfa_error("disable")(e.into()))?;
+
+    let _ = db::clear_admin_login_failures(pool, &throttle_key).await;
     audit_event(pool, &identity.username, "disabled").await;
+    Ok(())
+}
+
+pub async fn admin_reset_mfa(
+    pool: &PgPool,
+    actor: &AdminIdentity,
+    target_user_id: i32,
+) -> Result<(), HttpError> {
+    if !actor.is_super_admin {
+        return Err((
+            axum::http::StatusCode::FORBIDDEN,
+            "Only a Super Admin can reset another administrator's multi-factor authentication."
+                .to_string(),
+        ));
+    }
+    if target_user_id == actor.user_id {
+        return Err((
+            axum::http::StatusCode::FORBIDDEN,
+            "Use your account MFA settings to disable your own authenticator.".to_string(),
+        ));
+    }
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| map_mfa_error("admin reset")(e.into()))?;
+    db::acquire_admin_management_lock(&mut tx)
+        .await
+        .map_err(map_mfa_error("admin reset"))?;
+    let (_, actor_is_super_admin) = db::lock_current_actor(&mut tx, actor.user_id)
+        .await
+        .map_err(|err| {
+            let msg = err.to_string();
+            if msg == "Admin session is no longer valid." {
+                (axum::http::StatusCode::UNAUTHORIZED, msg)
+            } else {
+                map_mfa_error("admin reset")(err)
+            }
+        })?;
+    if !actor_is_super_admin {
+        return Err((
+            axum::http::StatusCode::FORBIDDEN,
+            "Only a Super Admin can reset another administrator's multi-factor authentication."
+                .to_string(),
+        ));
+    }
+
+    let target_username = sqlx::query_scalar::<_, String>(
+        "SELECT username FROM admin_users WHERE id = $1 FOR UPDATE",
+    )
+    .bind(target_user_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| map_mfa_error("admin reset")(e.into()))?
+    .ok_or_else(|| {
+        (
+            axum::http::StatusCode::BAD_REQUEST,
+            "Admin user not found.".to_string(),
+        )
+    })?;
+
+    sqlx::query(
+        "UPDATE admin_mfa_factors SET disabled_at = now() WHERE admin_user_id = $1 AND disabled_at IS NULL",
+    )
+    .bind(target_user_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| map_mfa_error("admin reset")(e.into()))?;
+
+    sqlx::query("DELETE FROM admin_mfa_recovery_codes WHERE admin_user_id = $1")
+        .bind(target_user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| map_mfa_error("admin reset")(e.into()))?;
+
+    sqlx::query(
+        "UPDATE admin_mfa_challenges SET consumed_at = now() WHERE admin_user_id = $1 AND consumed_at IS NULL",
+    )
+    .bind(target_user_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| map_mfa_error("admin reset")(e.into()))?;
+
+    sqlx::query("DELETE FROM admin_sessions WHERE admin_user_id = $1")
+        .bind(target_user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| map_mfa_error("admin reset")(e.into()))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| map_mfa_error("admin reset")(e.into()))?;
+
+    crate::modules::audit::service::record_event(
+        pool,
+        &actor.username,
+        "admin_reset",
+        "admin_mfa",
+        &target_user_id.to_string(),
+        &target_username,
+    )
+    .await;
     Ok(())
 }
 
@@ -419,6 +732,7 @@ pub async fn create_login_challenge(pool: &PgPool, admin_user_id: i32) -> Result
     if let Err(error) = db::delete_expired_admin_mfa_challenges(pool).await {
         tracing::warn!(%error, "expired MFA challenge sweep failed");
     }
+    db::expire_admin_mfa_login_challenges(pool, admin_user_id).await?;
     db::insert_admin_mfa_challenge(
         pool,
         db::NewAdminMfaChallenge {
@@ -438,6 +752,7 @@ pub async fn complete_login(
     pool: &PgPool,
     config: &MfaConfig,
     input: &dto::AdminMfaLoginVerifyInput,
+    source_ip: &str,
 ) -> Result<AdminAuthPayload, HttpError> {
     let key = config
         .encryption_key()
@@ -446,14 +761,46 @@ pub async fn complete_login(
     if challenge_token.is_empty() {
         return Err(mfa_login_rejection());
     }
+    let hashed_challenge = token_hash(challenge_token);
+    let challenge_lock = challenge_verify_lock(&hashed_challenge);
+    let _challenge_guard = challenge_lock.lock().await;
 
-    let Some((challenge_id, admin_user_id, ..)) =
-        db::fetch_live_admin_mfa_challenge(pool, "login", &token_hash(challenge_token))
+    let Some((challenge_id, admin_user_id, attempts, ..)) =
+        db::fetch_live_admin_mfa_challenge(pool, "login", &hashed_challenge)
             .await
             .map_err(map_mfa_error("login verify"))?
     else {
-        return Err(mfa_login_rejection());
+        return Err((
+            axum::http::StatusCode::UNAUTHORIZED,
+            "Verification challenge expired or is invalid. Start again with your username and password."
+                .to_string(),
+        ));
     };
+    if attempts >= 5 {
+        return Err((
+            axum::http::StatusCode::UNAUTHORIZED,
+            "Too many incorrect codes. Start again with your username and password.".to_string(),
+        ));
+    }
+
+    let admin_user_for_throttle = db::fetch_admin_user_by_id(pool, admin_user_id)
+        .await
+        .map_err(map_auth_lookup_error)?
+        .filter(|user| user.is_active)
+        .ok_or_else(mfa_login_rejection)?;
+
+    let login_throttle_key =
+        crate::modules::auth::service::admin_login_throttle_key(&admin_user_for_throttle.username);
+    let (failures_for_user, failures_from_ip) =
+        db::count_recent_admin_login_failures(pool, &login_throttle_key, source_ip)
+            .await
+            .map_err(map_auth_lookup_error)?;
+    if failures_for_user >= 5 || failures_from_ip >= 20 {
+        return Err((
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            "Too many failed sign-in attempts. Try again later.".to_string(),
+        ));
+    }
 
     let factor = db::fetch_active_admin_factor(pool, admin_user_id)
         .await
@@ -463,7 +810,7 @@ pub async fn complete_login(
         .map_err(|_| mfa_login_rejection())?;
 
     let mut verified_step = None;
-    let mut used_recovery = false;
+    let mut matched_recovery_id: Option<i32> = None;
     if let Some(code) = input
         .code
         .as_deref()
@@ -481,24 +828,26 @@ pub async fn complete_login(
         .recovery_code
         .as_deref()
         .map(str::trim)
-        .filter(|recovery| !recovery.is_empty())
+        .filter(|recovery| !recovery.is_empty() && recovery.len() <= 64)
     {
         // Recovery codes are stored under salted Argon2 hashes, so candidate verification runs
-        // against every still-unused code and only the matching row is consumed.
+        // off the async worker pool and the matched row is consumed inside the final transaction.
         let candidates = db::fetch_unused_admin_recovery_hashes(pool, admin_user_id)
             .await
             .map_err(map_mfa_error("login verify"))?;
-        let matched = candidates
-            .into_iter()
-            .find(|(_, hash)| security::verify_password(recovery, hash));
-        if let Some((row_id, _)) = matched {
-            used_recovery = db::consume_admin_recovery_code(pool, row_id)
+        for (row_id, hash) in candidates {
+            if security::verify_password_async(recovery.to_string(), hash)
                 .await
-                .map_err(map_mfa_error("login verify"))?;
+                .map_err(map_mfa_error("login verify"))?
+            {
+                matched_recovery_id = Some(row_id);
+                break;
+            }
         }
     }
 
-    if verified_step.is_none() && !used_recovery {
+    if verified_step.is_none() && matched_recovery_id.is_none() {
+        let _ = db::record_admin_login_failure(pool, &login_throttle_key, source_ip).await;
         // One wrong code burns an attempt; five exhaust the challenge entirely.
         let exhausted = db::record_admin_mfa_challenge_attempt(pool, challenge_id)
             .await
@@ -514,30 +863,97 @@ pub async fn complete_login(
         });
     }
 
-    if !db::consume_admin_mfa_challenge(pool, challenge_id)
+    let token = security::generate_session_token();
+    let hashed_session_token = security::sha256_hex(token.as_bytes());
+    let mut tx = pool
+        .begin()
         .await
-        .map_err(map_mfa_error("login verify"))?
-    {
+        .map_err(|e| map_mfa_error("login verify")(e.into()))?;
+
+    // Lock admin_users before admin_mfa_challenges to match admin user mutation lock order.
+    let is_still_active =
+        sqlx::query_scalar::<_, bool>("SELECT is_active FROM admin_users WHERE id = $1 FOR UPDATE")
+            .bind(admin_user_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| map_auth_lookup_error(e.into()))?
+            .unwrap_or(false);
+    if !is_still_active {
         return Err(mfa_login_rejection());
     }
+
+    let challenge_consumed = sqlx::query(
+        r#"
+        UPDATE admin_mfa_challenges
+        SET consumed_at = now()
+        WHERE id = $1
+          AND consumed_at IS NULL
+          AND expires_at > now()
+          AND attempts < 5
+        "#,
+    )
+    .bind(challenge_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| map_mfa_error("login verify")(e.into()))?;
+    if challenge_consumed.rows_affected() != 1 {
+        return Err(mfa_login_rejection());
+    }
+
+    if let Some(row_id) = matched_recovery_id {
+        let code_consumed = sqlx::query(
+            "UPDATE admin_mfa_recovery_codes SET used_at = now() WHERE id = $1 AND used_at IS NULL",
+        )
+        .bind(row_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| map_mfa_error("login verify")(e.into()))?;
+        if code_consumed.rows_affected() != 1 {
+            return Err(mfa_login_rejection());
+        }
+    }
+
     if let Some(step) = verified_step {
         let updated = sqlx::query(
             r#"
             UPDATE admin_mfa_factors
             SET last_accepted_step = $1
             WHERE admin_user_id = $2
+              AND disabled_at IS NULL
               AND (last_accepted_step IS NULL OR last_accepted_step < $1)
             "#,
         )
         .bind(step)
         .bind(admin_user_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
-        .map_err(anyhow::Error::from)
-        .map_err(map_mfa_error("login verify"))?;
+        .map_err(|e| map_mfa_error("login verify")(e.into()))?;
         if updated.rows_affected() == 0 {
             return Err(mfa_login_rejection());
         }
+    }
+
+    sqlx::query(
+        r#"
+        INSERT INTO admin_sessions (token, admin_user_id, expires_at, mfa_verified_at)
+        VALUES ($1, $2, now() + interval '7 days', now())
+        "#,
+    )
+    .bind(&hashed_session_token)
+    .bind(admin_user_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| map_auth_lookup_error(e.into()))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| map_auth_lookup_error(e.into()))?;
+
+    if let Err(error) = db::delete_expired_admin_sessions(pool).await {
+        tracing::warn!("failed to purge expired admin sessions: {error:?}");
+    }
+    if let Err(error) = db::clear_admin_login_failures(pool, &login_throttle_key).await {
+        tracing::warn!("failed to clear admin login failures: {error:?}");
     }
 
     let admin_user = db::fetch_admin_user_by_id(pool, admin_user_id)
@@ -545,33 +961,28 @@ pub async fn complete_login(
         .map_err(map_auth_lookup_error)?
         .filter(|user| user.is_active)
         .ok_or_else(mfa_login_rejection)?;
+    let username = admin_user.username.clone();
+    let payload =
+        crate::modules::auth::service::build_auth_payload(pool, admin_user, token).await?;
 
-    let token = security::generate_session_token();
-    insert_verified_session(pool, admin_user.id, &token)
-        .await
-        .map_err(map_auth_lookup_error)?;
-    crate::modules::auth::service::build_auth_payload(pool, admin_user, token).await
+    audit_event(
+        pool,
+        &username,
+        if matched_recovery_id.is_some() {
+            "login_recovery"
+        } else {
+            "login"
+        },
+    )
+    .await;
+
+    Ok(payload)
 }
 fn mfa_login_rejection() -> HttpError {
     (
         axum::http::StatusCode::UNAUTHORIZED,
         "Multi-factor verification failed.".to_string(),
     )
-}
-
-async fn insert_verified_session(pool: &PgPool, admin_user_id: i32, token: &str) -> Result<()> {
-    sqlx::query(
-        r#"
-        INSERT INTO admin_sessions (token, admin_user_id, expires_at, mfa_verified_at)
-        VALUES ($1, $2, now() + interval '7 days', now())
-        "#,
-    )
-    .bind(token)
-    .bind(admin_user_id)
-    .execute(pool)
-    .await?;
-
-    Ok(())
 }
 
 async fn audit_event(pool: &PgPool, actor: &str, action: &str) {

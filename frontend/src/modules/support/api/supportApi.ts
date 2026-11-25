@@ -23,6 +23,7 @@ import type {
 
 export type AdminSupportListParams = {
   before?: number;
+  before_ts?: string;
   limit?: number;
   status?: SupportConversationStatus;
 };

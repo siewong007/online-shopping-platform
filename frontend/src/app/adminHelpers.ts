@@ -1,10 +1,12 @@
 import { PAGE_REGISTRY } from "../data/pageRegistry";
+import type { Order } from "../modules/orders/types";
 import type { RecordFormField } from "../shared/components/RecordModal";
 import type {
   AdminAuthPayload,
   AdminMePayload,
   ChangeOwnPasswordInput,
   PermissionsPayload,
+  Role,
   RolePagePermission
 } from "../types";
 
@@ -35,33 +37,47 @@ export type ChangeOwnPasswordFormValues = ChangeOwnPasswordInput & {
 export type PermissionAction = "create" | "read" | "update" | "delete";
 export type AdminAuthSnapshot = AdminAuthPayload | AdminMePayload;
 
-export const adminTabs: { tab: AdminTab; label: string; pageSlug: string; group: AdminTabGroup }[] =
-  [
-    { tab: "overview", label: "Overview", pageSlug: "admin-overview", group: "Operations" },
-    {
-      tab: "fulfillment",
-      label: "Fulfillment",
-      pageSlug: "admin-fulfillment",
-      group: "Operations"
-    },
-    { tab: "inventory", label: "Inventory", pageSlug: "admin-inventory", group: "Operations" },
-    { tab: "team-log", label: "Team Log", pageSlug: "admin-overview", group: "Operations" },
-    { tab: "orders", label: "Orders", pageSlug: "admin-orders", group: "Commerce" },
-    { tab: "sales", label: "Sales", pageSlug: "admin-sales", group: "Commerce" },
-    { tab: "payments", label: "Payments", pageSlug: "admin-payments", group: "Commerce" },
-    { tab: "invoices", label: "Invoices", pageSlug: "admin-invoices", group: "Commerce" },
-    { tab: "catalog", label: "Catalog", pageSlug: "admin-catalog", group: "Catalog & Care" },
-    { tab: "campaigns", label: "Campaigns", pageSlug: "admin-campaigns", group: "Catalog & Care" },
-    { tab: "customers", label: "Customers", pageSlug: "admin-customers", group: "Catalog & Care" },
-    { tab: "support", label: "Support", pageSlug: "admin-support", group: "Catalog & Care" },
-    { tab: "settings", label: "Settings", pageSlug: "admin-settings", group: "Administration" },
-    {
-      tab: "permissions",
-      label: "Permissions",
-      pageSlug: "admin-permissions",
-      group: "Administration"
-    }
-  ];
+export type AdminTabConfig = {
+  tab: AdminTab;
+  label: string;
+  pageSlug: string;
+  altPageSlug?: string;
+  group: AdminTabGroup;
+};
+
+export const adminTabs: AdminTabConfig[] = [
+  { tab: "overview", label: "Overview", pageSlug: "admin-overview", group: "Operations" },
+  {
+    tab: "fulfillment",
+    label: "Fulfillment",
+    pageSlug: "admin-orders",
+    altPageSlug: "admin-fulfillment",
+    group: "Operations"
+  },
+  {
+    tab: "inventory",
+    label: "Inventory",
+    pageSlug: "admin-catalog",
+    altPageSlug: "admin-inventory",
+    group: "Operations"
+  },
+  { tab: "team-log", label: "Team Log", pageSlug: "admin-overview", group: "Operations" },
+  { tab: "orders", label: "Orders", pageSlug: "admin-orders", group: "Commerce" },
+  { tab: "sales", label: "Sales", pageSlug: "admin-sales", group: "Commerce" },
+  { tab: "payments", label: "Payments", pageSlug: "admin-payments", group: "Commerce" },
+  { tab: "invoices", label: "Invoices", pageSlug: "admin-invoices", group: "Commerce" },
+  { tab: "catalog", label: "Catalog", pageSlug: "admin-catalog", group: "Catalog & Care" },
+  { tab: "campaigns", label: "Campaigns", pageSlug: "admin-campaigns", group: "Catalog & Care" },
+  { tab: "customers", label: "Customers", pageSlug: "admin-customers", group: "Catalog & Care" },
+  { tab: "support", label: "Support", pageSlug: "admin-support", group: "Catalog & Care" },
+  { tab: "settings", label: "Settings", pageSlug: "admin-settings", group: "Administration" },
+  {
+    tab: "permissions",
+    label: "Permissions",
+    pageSlug: "admin-permissions",
+    group: "Administration"
+  }
+];
 
 export const changePasswordFields: RecordFormField<ChangeOwnPasswordFormValues>[] = [
   {
@@ -134,10 +150,14 @@ export function getRolePermission(
   );
 }
 
+export function orderTotalCents(order: Pick<Order, "subtotal_cents" | "total_cents">): number {
+  return order.total_cents ?? order.subtotal_cents;
+}
+
 export function permissionsFromAuth(auth: AdminAuthSnapshot): PermissionsPayload {
   return {
     roles: [auth.role],
-    pages: PAGE_REGISTRY,
+    pages: auth.pages.length > 0 ? auth.pages : PAGE_REGISTRY,
     permissions: auth.permissions
   };
 }
@@ -151,7 +171,7 @@ export function canAccess(
   const permission = getRolePermission(permissions, roleId, pageSlug);
 
   if (!permission) {
-    return action === "read";
+    return false;
   }
 
   if (action === "create") {
@@ -167,6 +187,18 @@ export function canAccess(
   }
 
   return permission.can_read;
+}
+
+export function canAccessTab(
+  permissions: PermissionsPayload | null,
+  roleId: number | null,
+  tabConfig: Pick<AdminTabConfig, "pageSlug" | "altPageSlug">,
+  action: PermissionAction = "read"
+): boolean {
+  return (
+    canAccess(permissions, roleId, tabConfig.pageSlug, action) ||
+    Boolean(tabConfig.altPageSlug && canAccess(permissions, roleId, tabConfig.altPageSlug, action))
+  );
 }
 
 export function applyPermissionUpdate(
@@ -187,4 +219,101 @@ export function applyPermissionUpdate(
         )
       : [...payload.permissions, permission]
   };
+}
+
+export function isRoleSubsetOfActor(
+  permissions: PermissionsPayload | null,
+  actorRoleId: number | null,
+  targetRoleId: number | null
+): boolean {
+  if (!permissions || actorRoleId === null || targetRoleId === null) {
+    return false;
+  }
+
+  const actorRole = permissions.roles.find((role) => role.id === actorRoleId);
+  const targetRole = permissions.roles.find((role) => role.id === targetRoleId);
+  if (!actorRole || !targetRole) {
+    return false;
+  }
+
+  if (actorRole.is_super_admin) {
+    return true;
+  }
+  if (targetRole.is_super_admin) {
+    return false;
+  }
+
+  return permissions.pages.every((page) => {
+    const actorPerm =
+      permissions.permissions.find(
+        (item) => item.role_id === actorRoleId && item.page_id === page.id
+      ) ?? emptyPermission(actorRoleId, page.id);
+    const targetPerm =
+      permissions.permissions.find(
+        (item) => item.role_id === targetRoleId && item.page_id === page.id
+      ) ?? emptyPermission(targetRoleId, page.id);
+
+    return (
+      (!targetPerm.can_create || actorPerm.can_create) &&
+      (!targetPerm.can_read || actorPerm.can_read) &&
+      (!targetPerm.can_update || actorPerm.can_update) &&
+      (!targetPerm.can_delete || actorPerm.can_delete)
+    );
+  });
+}
+
+export function canManageRole(
+  permissions: PermissionsPayload | null,
+  actorRoleId: number | null,
+  targetRoleId: number | null
+): boolean {
+  if (!permissions || actorRoleId === null || targetRoleId === null) {
+    return false;
+  }
+
+  const actorRole = permissions.roles.find((role) => role.id === actorRoleId);
+  const targetRole = permissions.roles.find((role) => role.id === targetRoleId);
+  if (!actorRole || !targetRole || targetRole.is_super_admin) {
+    return false;
+  }
+
+  if (actorRole.is_super_admin) {
+    return true;
+  }
+
+  if (targetRole.id === actorRole.id) {
+    return false;
+  }
+
+  return isRoleSubsetOfActor(permissions, actorRoleId, targetRoleId);
+}
+
+export function canManageAdminUser(
+  permissions: PermissionsPayload | null,
+  actorRoleId: number | null,
+  targetRoleId: number | null
+): boolean {
+  return isRoleSubsetOfActor(permissions, actorRoleId, targetRoleId);
+}
+
+export function assignableRolesForActor(
+  permissions: PermissionsPayload | null,
+  actorRoleId: number | null
+): Role[] {
+  if (!permissions || actorRoleId === null) {
+    return [];
+  }
+
+  const actorRole = permissions.roles.find((role) => role.id === actorRoleId);
+  if (!actorRole) {
+    return [];
+  }
+
+  if (actorRole.is_super_admin) {
+    return permissions.roles;
+  }
+
+  return permissions.roles.filter(
+    (role) => !role.is_super_admin && isRoleSubsetOfActor(permissions, actorRoleId, role.id)
+  );
 }

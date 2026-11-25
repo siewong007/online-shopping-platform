@@ -30,6 +30,7 @@ type ManagementTableProps<T> = {
   searchValue?: string;
   selectable?: boolean;
   selectedKeys?: Set<number | string>;
+  serverFiltered?: boolean;
   summaryText?: string;
   tableLabel: string;
 };
@@ -59,10 +60,17 @@ function normalizeSortValue(value: SortValue): number | string | null {
   return value.trim().toLocaleLowerCase();
 }
 
-function compareSortValues(left: SortValue, right: SortValue): number {
-  const leftValue = normalizeSortValue(left);
-  const rightValue = normalizeSortValue(right);
+const SORT_COLLATOR = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: "base"
+});
 
+const CLIENT_VISIBLE_PAGE_SIZE = 100;
+
+function compareNormalizedSortValues(
+  leftValue: string | number | null,
+  rightValue: string | number | null
+): number {
   if (leftValue === null && rightValue === null) {
     return 0;
   }
@@ -79,10 +87,7 @@ function compareSortValues(left: SortValue, right: SortValue): number {
     return leftValue - rightValue;
   }
 
-  return String(leftValue).localeCompare(String(rightValue), undefined, {
-    numeric: true,
-    sensitivity: "base"
-  });
+  return SORT_COLLATOR.compare(String(leftValue), String(rightValue));
 }
 
 export function ManagementTable<T>({
@@ -104,6 +109,7 @@ export function ManagementTable<T>({
   searchValue,
   selectable = false,
   selectedKeys = new Set<number | string>(),
+  serverFiltered = false,
   summaryText,
   tableLabel
 }: ManagementTableProps<T>) {
@@ -126,12 +132,15 @@ export function ManagementTable<T>({
   const hasSearch = searchValue !== undefined || Boolean(onSearchChange) || Boolean(getSearchText);
 
   const filteredRows = useMemo(() => {
+    if (serverFiltered) {
+      return rows;
+    }
     const query = effectiveSearch.trim().toLocaleLowerCase();
     if (!query || !getSearchText) {
       return rows;
     }
     return rows.filter((row) => getSearchText(row).toLocaleLowerCase().includes(query));
-  }, [effectiveSearch, getSearchText, rows]);
+  }, [effectiveSearch, getSearchText, rows, serverFiltered]);
 
   const sortedRows = useMemo(() => {
     if (!sort) {
@@ -144,13 +153,15 @@ export function ManagementTable<T>({
       return filteredRows;
     }
 
+    const extractSortValue = sortColumn.sortValue;
     return filteredRows
-      .map((row, index) => ({ index, row }))
+      .map((row, index) => ({
+        index,
+        row,
+        sortValue: normalizeSortValue(extractSortValue(row))
+      }))
       .sort((left, right) => {
-        const comparison = compareSortValues(
-          sortColumn.sortValue?.(left.row),
-          sortColumn.sortValue?.(right.row)
-        );
+        const comparison = compareNormalizedSortValues(left.sortValue, right.sortValue);
 
         if (comparison === 0) {
           return left.index - right.index;
@@ -160,6 +171,17 @@ export function ManagementTable<T>({
       })
       .map(({ row }) => row);
   }, [columns, filteredRows, sort]);
+
+  const clientResetKey = `${effectiveSearch}\0${sort?.key ?? ""}\0${sort?.direction ?? ""}\0${rows.length}`;
+  const [prevClientResetKey, setPrevClientResetKey] = useState(clientResetKey);
+  const [clientVisibleLimit, setClientVisibleLimit] = useState(CLIENT_VISIBLE_PAGE_SIZE);
+  if (prevClientResetKey !== clientResetKey) {
+    setPrevClientResetKey(clientResetKey);
+    setClientVisibleLimit(CLIENT_VISIBLE_PAGE_SIZE);
+  }
+
+  const hasClientMore = !onLoadMore && sortedRows.length > clientVisibleLimit;
+  const renderedRows = hasClientMore ? sortedRows.slice(0, clientVisibleLimit) : sortedRows;
 
   const toggleSort = (column: ManagementTableColumn<T>) => {
     if (!column.sortValue) {
@@ -300,7 +322,7 @@ export function ManagementTable<T>({
                 </td>
               </tr>
             ) : (
-              sortedRows.map((row) => {
+              renderedRows.map((row) => {
                 const rowKey = getRowKey(row);
                 const isSelected = selectedKeys.has(rowKey);
                 const rowClassNames = [
@@ -375,6 +397,19 @@ export function ManagementTable<T>({
             type="button"
           >
             {isLoadingMore ? "Loading..." : "Load more"}
+          </button>
+        </div>
+      ) : hasClientMore ? (
+        <div className="table-pagination-actions">
+          <span className="table-pagination-count">
+            Showing {renderedRows.length} of {sortedRows.length}
+          </span>
+          <button
+            className="outline-button"
+            onClick={() => setClientVisibleLimit((current) => current + CLIENT_VISIBLE_PAGE_SIZE)}
+            type="button"
+          >
+            Show more
           </button>
         </div>
       ) : null}

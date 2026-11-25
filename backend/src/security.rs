@@ -4,6 +4,38 @@ use std::sync::OnceLock;
 use anyhow::{Result, anyhow, bail};
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 use rand::{RngCore, rngs::OsRng};
+use tokio::sync::Semaphore;
+
+const MAX_CONCURRENT_ARGON2: usize = 4;
+
+fn argon2_semaphore() -> &'static Semaphore {
+    static SEM: OnceLock<Semaphore> = OnceLock::new();
+    SEM.get_or_init(|| Semaphore::new(MAX_CONCURRENT_ARGON2))
+}
+
+pub fn is_valid_email(email: &str) -> bool {
+    let trimmed = email.trim();
+    if trimmed.is_empty() || trimmed.len() > 254 {
+        return false;
+    }
+    if trimmed.bytes().any(|b| {
+        b.is_ascii_control()
+            || b.is_ascii_whitespace()
+            || matches!(b, b'<' | b'>' | b',' | b'"' | b'\'' | b';' | b'\\')
+    }) {
+        return false;
+    }
+    let Some((local, domain)) = trimmed.split_once('@') else {
+        return false;
+    };
+    if local.is_empty() || local.len() > 64 || domain.contains('@') {
+        return false;
+    }
+    if !domain.contains('.') || domain.starts_with('.') || domain.ends_with('.') {
+        return false;
+    }
+    domain.split('.').all(|label| !label.is_empty())
+}
 
 pub fn hash_password(password: &str) -> Result<String> {
     if password.trim().is_empty() {
@@ -51,6 +83,41 @@ pub fn verify_password_or_dummy(password: &str, password_hash: Option<&str>) -> 
             false
         }
     }
+}
+
+pub async fn hash_password_async(password: String) -> Result<String> {
+    let _permit = argon2_semaphore()
+        .acquire()
+        .await
+        .map_err(|_| anyhow!("password hashing service unavailable"))?;
+    tokio::task::spawn_blocking(move || hash_password(&password))
+        .await
+        .map_err(|error| anyhow!("password hashing task failed: {error}"))?
+}
+
+pub async fn verify_password_async(password: String, password_hash: String) -> Result<bool> {
+    let _permit = argon2_semaphore()
+        .acquire()
+        .await
+        .map_err(|_| anyhow!("password verification service unavailable"))?;
+    tokio::task::spawn_blocking(move || verify_password(&password, &password_hash))
+        .await
+        .map_err(|error| anyhow!("password verification task failed: {error}"))
+}
+
+pub async fn verify_password_or_dummy_async(
+    password: String,
+    password_hash: Option<String>,
+) -> Result<bool> {
+    let _permit = argon2_semaphore()
+        .acquire()
+        .await
+        .map_err(|_| anyhow!("password verification service unavailable"))?;
+    tokio::task::spawn_blocking(move || {
+        verify_password_or_dummy(&password, password_hash.as_deref())
+    })
+    .await
+    .map_err(|error| anyhow!("password verification task failed: {error}"))
 }
 
 /// Lowercase hex SHA-256 of `bytes` — used wherever a value must be stored hashed but does not

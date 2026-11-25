@@ -518,10 +518,10 @@ run "snapshot_publish_exdev_aborts_restore" "non-collision ln failure must abort
   --restore "$A" --container online-shopping-db --database online_shopping --db-user shop_admin \
   --destroy-target --target-kind production --confirm-production "RESTORE online_shopping" --identity "$I"
 unset FAKE_LN_PUBLISH_FAIL
-if [[ "$(wc -l < "$FAKEBIN/ln-argv.log")" == 1 ]]; then
+if [[ "$(wc -l < "$FAKEBIN/ln-argv.log" | tr -d '[:space:]')" == 1 ]]; then
   PASS=$((PASS + 1)); echo "ok:   snapshot_publish_exdev_single_link_attempt"
 else
-  FAIL=$((FAIL + 1)); echo "FAIL: snapshot_publish_exdev_single_link_attempt — expected exactly 1 ln call, got $(wc -l < "$FAKEBIN/ln-argv.log")"
+  FAIL=$((FAIL + 1)); echo "FAIL: snapshot_publish_exdev_single_link_attempt — expected exactly 1 ln call, got $(wc -l < "$FAKEBIN/ln-argv.log" | tr -d '[:space:]')"
 fi
 if grep -q ' pg_restore' "$FAKEBIN/docker-argv.log"; then
   echo "FAIL: snapshot_publish_exdev_aborts_restore — destructive pg_restore started after publication failure"; FAIL=$((FAIL + 1))

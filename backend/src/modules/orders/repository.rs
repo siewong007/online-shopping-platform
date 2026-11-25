@@ -18,8 +18,34 @@ pub async fn create_order(
     crate::db::create_order(pool, input, customer_account_id).await
 }
 
-pub async fn fetch_orders(pool: &PgPool, limit: i64, before: Option<i32>) -> Result<Vec<Order>> {
-    crate::db::fetch_orders(pool, limit, before).await
+pub async fn create_order_with_options(
+    pool: &PgPool,
+    input: &CreateOrderInput,
+    customer_account_id: Option<i32>,
+    customer_account_email: Option<&str>,
+    channel: &str,
+    require_published: bool,
+    defer_loyalty: bool,
+) -> Result<Order> {
+    crate::db::create_order_with_options(
+        pool,
+        input,
+        customer_account_id,
+        customer_account_email,
+        channel,
+        require_published,
+        defer_loyalty,
+    )
+    .await
+}
+
+pub async fn fetch_orders(
+    pool: &PgPool,
+    limit: i64,
+    before: Option<i32>,
+    q: Option<&str>,
+) -> Result<Vec<Order>> {
+    crate::db::fetch_orders(pool, limit, before, q).await
 }
 
 pub async fn update_order(pool: &PgPool, order_id: i32, input: &CreateOrderInput) -> Result<Order> {

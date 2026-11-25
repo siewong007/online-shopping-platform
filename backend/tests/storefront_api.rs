@@ -211,3 +211,26 @@ async fn sitemap_lists_only_published_product_pages_and_static_routes(pool: PgPo
     assert_eq!(product_urls as i64, expected);
     assert!(!xml.contains("0</loc>"));
 }
+
+#[sqlx::test]
+async fn storefront_categories_param_filters_multiple_departments(pool: PgPool) {
+    publish_seed_products(&pool).await;
+    let app = common::app(pool);
+    let (status, body) = common::request(
+        app,
+        Method::GET,
+        "/api/storefront?categories=tools,paint",
+        None,
+        None,
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let products = body["products"].as_array().expect("products array");
+    assert!(!products.is_empty());
+    assert!(
+        products.iter().all(|product| {
+            matches!(product["category_slug"].as_str(), Some("tools" | "paint"))
+        })
+    );
+}

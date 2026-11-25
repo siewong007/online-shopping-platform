@@ -1,12 +1,9 @@
 use axum::{
     Router,
-    body::Body,
-    http::{Method, Request, StatusCode},
+    http::{Method, StatusCode},
 };
-use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use tower::ServiceExt;
 
 mod common;
 
@@ -14,8 +11,9 @@ fn app_with_mfa(pool: PgPool) -> Router {
     common::app_with_mfa(pool)
 }
 
-/// The six-digit code an authenticator app would show right now for the enrolled secret.
-fn current_totp_code(secret_base32: &str) -> String {
+/// A six-digit code for `now_step + step_offset`, letting fast tests advance cleanly across
+/// distinct 30s windows within the server's `±1` step drift allowance.
+fn totp_code_with_offset(secret_base32: &str, step_offset: i64) -> String {
     let secret = totp_rs::Secret::Encoded(secret_base32.to_string())
         .to_bytes()
         .expect("enrollment returns a valid base32 secret");
@@ -29,7 +27,17 @@ fn current_totp_code(secret_base32: &str) -> String {
         "mfa-test".to_string(),
     )
     .expect("TOTP parameters are fixed by the server");
-    totp.generate_current().expect("system time is available")
+    let now_step = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system time is after epoch")
+        .as_secs()
+        / 30;
+    let target_step = (now_step as i64 + step_offset).max(0) as u64;
+    totp.generate(target_step * 30)
+}
+
+fn current_totp_code(secret_base32: &str) -> String {
+    totp_code_with_offset(secret_base32, 0)
 }
 
 async fn post_json(
@@ -38,34 +46,7 @@ async fn post_json(
     token: Option<&str>,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
-    let mut builder = Request::builder().method(Method::POST).uri(path);
-    if let Some(token) = token {
-        builder = builder.header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"));
-    }
-    if body.is_some() {
-        builder = builder.header(axum::http::header::CONTENT_TYPE, "application/json");
-    }
-    let request = builder
-        .body(Body::from(
-            body.map(|value| value.to_string()).unwrap_or_default(),
-        ))
-        .expect("request should build");
-    let response = app
-        .oneshot(request)
-        .await
-        .expect("router request should complete");
-    let status = response.status();
-    let bytes = response
-        .into_body()
-        .collect()
-        .await
-        .expect("response body should collect")
-        .to_bytes();
-    let text = String::from_utf8(bytes.to_vec()).expect("response should be utf-8");
-    (
-        status,
-        serde_json::from_str(&text).unwrap_or(Value::String(text)),
-    )
+    common::request(app, Method::POST, path, token, body).await
 }
 
 /// Password phase of login; returns the raw response body.
@@ -109,11 +90,12 @@ async fn enrollment_then_login_requires_and_accepts_the_authenticator_code(pool:
     let secret_base32 = start_body["secret_base32"].as_str().unwrap().to_string();
 
     // ...and confirming with a live code yields one-time recovery codes.
+    let enroll_code = totp_code_with_offset(&secret_base32, -1);
     let (confirm_status, confirm_body) = post_json(
         app.clone(),
         "/api/admin/mfa/enrollment/verify",
         Some(&session_token),
-        Some(json!({ "code": current_totp_code(&secret_base32) })),
+        Some(json!({ "code": enroll_code })),
     )
     .await;
     assert_eq!(confirm_status, StatusCode::OK, "{confirm_body}");
@@ -124,6 +106,21 @@ async fn enrollment_then_login_requires_and_accepts_the_authenticator_code(pool:
         .map(|code| code.as_str().expect("recovery code").to_string())
         .collect::<Vec<_>>();
     assert_eq!(recovery_codes.len(), 10);
+
+    // Replaying the same enrollment TOTP code on login verify must fail; wrong codes also fail.
+    let (_, replay_challenge) = login_password(&app, "mfa-admin", "secret123").await;
+    assert_eq!(replay_challenge["mfa_required"], true, "{replay_challenge}");
+    let (replay_status, _) = post_json(
+        app.clone(),
+        "/api/admin/login/verify",
+        None,
+        Some(json!({
+            "challenge_token": replay_challenge["challenge_token"],
+            "code": enroll_code,
+        })),
+    )
+    .await;
+    assert_eq!(replay_status, StatusCode::UNAUTHORIZED);
 
     // From here on, password alone only reaches the MFA challenge.
     let (_, challenge_body) = login_password(&app, "mfa-admin", "secret123").await;
@@ -199,7 +196,7 @@ async fn enrollment_then_login_requires_and_accepts_the_authenticator_code(pool:
         Some(me_token),
         Some(json!({
             "password": "secret123",
-            "code": current_totp_code(&secret_base32),
+            "code": totp_code_with_offset(&secret_base32, 1),
         })),
     )
     .await;
@@ -213,7 +210,7 @@ async fn enrollment_then_login_requires_and_accepts_the_authenticator_code(pool:
 #[sqlx::test]
 async fn five_wrong_codes_exhaust_the_login_challenge(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "lock-mfa", "secret123").await;
-    let app = app_with_mfa(pool);
+    let app = app_with_mfa(pool.clone());
 
     let (_, plain) = login_password(&app, "lock-mfa", "secret123").await;
     let session_token = plain["token"].as_str().unwrap();
@@ -230,7 +227,7 @@ async fn five_wrong_codes_exhaust_the_login_challenge(pool: PgPool) {
         app.clone(),
         "/api/admin/mfa/enrollment/verify",
         Some(session_token),
-        Some(json!({ "code": current_totp_code(secret_base32) })),
+        Some(json!({ "code": totp_code_with_offset(secret_base32, -1) })),
     )
     .await;
     assert_eq!(confirm_status, StatusCode::OK, "{confirm_status}");
@@ -264,7 +261,17 @@ async fn five_wrong_codes_exhaust_the_login_challenge(pool: PgPool) {
     .await;
     assert_eq!(dead_status, StatusCode::UNAUTHORIZED, "{dead_body}");
 
-    // But a brand-new challenge with the genuine code still logs the admin in.
+    // Five wrong authenticator codes also lock out password sign-ins during the 15-minute window.
+    let (throttled_status, _) = login_password(&app, "lock-mfa", "secret123").await;
+    assert_eq!(throttled_status, StatusCode::TOO_MANY_REQUESTS);
+
+    // After the cooldown window passes, a brand-new challenge with the genuine code still logs in.
+    sqlx::query(
+        "DELETE FROM admin_login_failures WHERE username IN ('lock-mfa', 'login:lock-mfa')",
+    )
+    .execute(&pool)
+    .await
+    .expect("clear login failure cooldown");
     let (_, fresh_challenge) = login_password(&app, "lock-mfa", "secret123").await;
     let (fresh_status, fresh_body) = post_json(
         app,

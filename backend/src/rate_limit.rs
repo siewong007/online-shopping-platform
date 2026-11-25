@@ -16,16 +16,23 @@ use axum::{
 use crate::{app_state::AppState, client_ip};
 
 const WINDOW: Duration = Duration::from_secs(60);
+const SWEEP_INTERVAL: Duration = Duration::from_secs(10);
 const DEFAULT_REQUESTS_PER_MINUTE: u32 = 120;
 const SWEEP_THRESHOLD: usize = 4096;
+const MAX_TRACKED_KEYS: usize = 16_384;
 
 /// Dependency-free fixed-window rate limiter for the public routes, keyed on the trusted
-/// client IP. Disabled (all requests allowed) unless a positive `RATE_LIMIT_PER_MINUTE` is
-/// configured, mirroring the emailer/MFA "no configuration, no behavior" default.
+/// client IP (IPv6 normalized to `/64` to prevent host-bit rotation). Disabled unless a positive
+/// `RATE_LIMIT_PER_MINUTE` is configured.
 #[derive(Clone)]
 pub struct RateLimiter {
     pub requests_per_minute: u32,
-    windows: Arc<Mutex<HashMap<IpAddr, Window>>>,
+    state: Arc<Mutex<RateLimiterState>>,
+}
+
+struct RateLimiterState {
+    windows: HashMap<IpAddr, Window>,
+    last_sweep: Instant,
 }
 
 struct Window {
@@ -35,9 +42,16 @@ struct Window {
 
 impl RateLimiter {
     pub fn disabled() -> Self {
+        Self::new(0)
+    }
+
+    pub fn new(requests_per_minute: u32) -> Self {
         Self {
-            requests_per_minute: 0,
-            windows: Arc::new(Mutex::new(HashMap::new())),
+            requests_per_minute,
+            state: Arc::new(Mutex::new(RateLimiterState {
+                windows: HashMap::new(),
+                last_sweep: Instant::now(),
+            })),
         }
     }
 
@@ -46,10 +60,7 @@ impl RateLimiter {
             Ok(raw) => raw.trim().parse().unwrap_or(DEFAULT_REQUESTS_PER_MINUTE),
             Err(_) => DEFAULT_REQUESTS_PER_MINUTE,
         };
-        Self {
-            requests_per_minute,
-            windows: Arc::new(Mutex::new(HashMap::new())),
-        }
+        Self::new(requests_per_minute)
     }
 
     /// Returns whether this request is within the current 60-second window for `ip`.
@@ -57,15 +68,33 @@ impl RateLimiter {
         if self.requests_per_minute == 0 {
             return true;
         }
-        let mut windows = self.windows.lock().expect("rate limiter lock");
-        // Lazy sweep: once enough clients have been seen, drop expired windows so the map
-        // cannot grow without bound.
-        if windows.len() > SWEEP_THRESHOLD {
-            windows.retain(|_, window| window.started_at.elapsed() < WINDOW);
+        let key = client_ip::normalize_ip_for_rate_limit(ip);
+        let now = Instant::now();
+        let mut guard = self.state.lock().expect("rate limiter lock");
+
+        if guard.windows.len() > SWEEP_THRESHOLD
+            && now.duration_since(guard.last_sweep) >= SWEEP_INTERVAL
+        {
+            guard
+                .windows
+                .retain(|_, window| now.duration_since(window.started_at) < WINDOW);
+            guard.last_sweep = now;
+            if guard.windows.len() < SWEEP_THRESHOLD / 2 {
+                guard.windows.shrink_to(SWEEP_THRESHOLD);
+            }
         }
 
-        let now = Instant::now();
-        let window = windows.entry(ip).or_insert_with(|| Window {
+        if !guard.windows.contains_key(&key) && guard.windows.len() >= MAX_TRACKED_KEYS {
+            guard
+                .windows
+                .retain(|_, window| now.duration_since(window.started_at) < WINDOW);
+            guard.last_sweep = now;
+            if guard.windows.len() >= MAX_TRACKED_KEYS {
+                return false;
+            }
+        }
+
+        let window = guard.windows.entry(key).or_insert_with(|| Window {
             count: 0,
             started_at: now,
         });
@@ -90,10 +119,8 @@ pub async fn limit(
     request: Request,
     next: Next,
 ) -> Response {
-    // `client_ip` always yields a validated address string; fall back to the peer regardless.
-    let ip = client_ip::client_ip(&headers, peer, state.trust_proxy)
-        .parse()
-        .unwrap_or_else(|_| peer.ip());
+    // `parse_client_ip` always yields a validated address; fall back to normalized peer regardless.
+    let ip = client_ip::parse_client_ip(&headers, peer, state.trust_proxy);
     if !state.rate_limiter.allows(ip) {
         return (
             StatusCode::TOO_MANY_REQUESTS,

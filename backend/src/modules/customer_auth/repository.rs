@@ -63,7 +63,7 @@ pub async fn delete_customer_session(pool: &PgPool, token: &str) -> Result<()> {
 pub async fn authenticate_customer_session(
     pool: &PgPool,
     token: &str,
-) -> Result<Option<CustomerIdentity>> {
+) -> Result<Option<(CustomerIdentity, bool)>> {
     crate::db::authenticate_customer_session(pool, token).await
 }
 
@@ -80,4 +80,45 @@ pub async fn fetch_customer_me(
     customer_account_id: i32,
 ) -> Result<CustomerMePayload> {
     crate::db::fetch_customer_me(pool, customer_account_id).await
+}
+
+pub async fn create_password_reset_token(
+    pool: &PgPool,
+    customer_account_id: i32,
+    token_hash: &str,
+) -> Result<()> {
+    crate::db::create_password_reset_token(pool, customer_account_id, token_hash).await
+}
+
+pub async fn has_live_password_reset_token(pool: &PgPool, token_hash: &str) -> Result<bool> {
+    crate::db::has_live_password_reset_token(pool, token_hash).await
+}
+
+pub async fn record_customer_auth_throttle(pool: &PgPool, bucket_key: &str) -> Result<()> {
+    crate::db::record_customer_auth_throttle(pool, bucket_key).await
+}
+
+pub async fn count_recent_customer_auth_throttles(
+    pool: &PgPool,
+    bucket_key: &str,
+    window_minutes: i32,
+) -> Result<i64> {
+    crate::db::count_recent_customer_auth_throttles(pool, bucket_key, window_minutes).await
+}
+
+pub async fn clear_customer_auth_throttles(pool: &PgPool, bucket_key: &str) -> Result<()> {
+    crate::db::clear_customer_auth_throttles(pool, bucket_key).await
+}
+
+pub async fn delete_expired_customer_sessions_and_resets(pool: &PgPool) -> Result<()> {
+    crate::db::delete_expired_customer_sessions_and_resets(pool).await
+}
+
+pub async fn consume_password_reset_token_and_update_password(
+    pool: &PgPool,
+    token_hash: &str,
+    new_password_hash: &str,
+) -> Result<Option<CustomerAccount>> {
+    crate::db::consume_password_reset_token_and_update_password(pool, token_hash, new_password_hash)
+        .await
 }

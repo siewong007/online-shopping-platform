@@ -26,6 +26,11 @@
 # PREFLIGHT_DB_CONTAINER, PREFLIGHT_DB_USER, PREFLIGHT_DB_NAME.
 set -Eeuo pipefail
 
+HAS_OVERRIDE_LOCAL_DIR="${PREFLIGHT_LOCAL_DIR+yes}"
+HAS_OVERRIDE_DB_CONTAINER="${PREFLIGHT_DB_CONTAINER+yes}"
+HAS_OVERRIDE_DB_USER="${PREFLIGHT_DB_USER+yes}"
+HAS_OVERRIDE_DB_NAME="${PREFLIGHT_DB_NAME+yes}"
+
 PREFLIGHT_APP_DIR="${PREFLIGHT_APP_DIR:-/opt/online-shopping}"
 PREFLIGHT_CONFIG_FILE="${PREFLIGHT_CONFIG_FILE:-$PREFLIGHT_APP_DIR/backup.env}"
 PREFLIGHT_LOCAL_DIR="${PREFLIGHT_LOCAL_DIR:-$PREFLIGHT_APP_DIR/backups}"
@@ -92,6 +97,25 @@ else
 fi
 
 note "required configuration values"
+if [[ -z "$HAS_OVERRIDE_LOCAL_DIR" && -n "${BACKUP_LOCAL_DIR:-}" ]]; then
+  PREFLIGHT_LOCAL_DIR="$BACKUP_LOCAL_DIR"
+fi
+if [[ -z "$HAS_OVERRIDE_DB_CONTAINER" && -n "${BACKUP_DB_CONTAINER:-}" ]]; then
+  PREFLIGHT_DB_CONTAINER="$BACKUP_DB_CONTAINER"
+fi
+if [[ -z "$HAS_OVERRIDE_DB_USER" && -n "${BACKUP_DB_USER:-}" ]]; then
+  PREFLIGHT_DB_USER="$BACKUP_DB_USER"
+fi
+if [[ -z "$HAS_OVERRIDE_DB_NAME" && -n "${BACKUP_DB_NAME:-}" ]]; then
+  PREFLIGHT_DB_NAME="$BACKUP_DB_NAME"
+fi
+RTIMEOUT=()
+if [[ -n "${BACKUP_RCLONE_CONTIMEOUT:-15s}" ]]; then
+  RTIMEOUT+=(--contimeout "${BACKUP_RCLONE_CONTIMEOUT:-15s}")
+fi
+if [[ -n "${BACKUP_RCLONE_TIMEOUT:-120s}" ]]; then
+  RTIMEOUT+=(--timeout "${BACKUP_RCLONE_TIMEOUT:-120s}")
+fi
 for key in BACKUP_AGE_RECIPIENT BACKUP_RCLONE_REMOTE BACKUP_RCLONE_PATH; do
   if [[ -n "${!key:-}" ]]; then
     ok "$key is set"
@@ -99,6 +123,15 @@ for key in BACKUP_AGE_RECIPIENT BACKUP_RCLONE_REMOTE BACKUP_RCLONE_PATH; do
     bad "$key is not set"
   fi
 done
+
+if [[ -n "${BACKUP_RCLONE_PATH:-}" ]]; then
+  case "$BACKUP_RCLONE_PATH" in
+    ""|"/")        bad "BACKUP_RCLONE_PATH must be a non-empty, non-root destination path" ;;
+    *" "*|*$'\t'*) bad "BACKUP_RCLONE_PATH must not contain whitespace" ;;
+    *".."*|*"\\"*) bad "BACKUP_RCLONE_PATH must not contain '..' or backslashes" ;;
+    *)             ok "BACKUP_RCLONE_PATH passes scope guard" ;;
+  esac
+fi
 
 if [[ -n "${BACKUP_AGE_RECIPIENT:-}" ]]; then
   if [[ "$BACKUP_AGE_RECIPIENT" == age1* ]]; then
@@ -110,6 +143,9 @@ fi
 
 note "rclone remote reachable"
 if [[ -n "${BACKUP_RCLONE_REMOTE:-}" ]]; then
+  if [[ -z "${RCLONE_CONFIG:-}" && -f "$PREFLIGHT_RCLONE_CONF" ]]; then
+    export RCLONE_CONFIG="$PREFLIGHT_RCLONE_CONF"
+  fi
   if [[ -f "$PREFLIGHT_RCLONE_CONF" || -n "${RCLONE_CONFIG:-}" ]]; then
     if rclone listremotes 2>/dev/null | grep -Fqx "$BACKUP_RCLONE_REMOTE:"; then
       ok "remote $BACKUP_RCLONE_REMOTE configured"
@@ -117,7 +153,7 @@ if [[ -n "${BACKUP_RCLONE_REMOTE:-}" ]]; then
       bad "rclone remote $BACKUP_RCLONE_REMOTE is not configured (check $PREFLIGHT_RCLONE_CONF)"
     fi
     if [[ -n "${BACKUP_RCLONE_PATH:-}" ]] \
-      && rclone lsf --contimeout 15s --timeout 120s "$BACKUP_RCLONE_REMOTE:${BACKUP_RCLONE_PATH}/" >/dev/null 2>&1; then
+      && rclone lsf "${RTIMEOUT[@]}" "$BACKUP_RCLONE_REMOTE:${BACKUP_RCLONE_PATH}/" >/dev/null 2>&1; then
       ok "destination ${BACKUP_RCLONE_REMOTE}:${BACKUP_RCLONE_PATH} reachable"
     else
       bad "destination ${BACKUP_RCLONE_REMOTE}:${BACKUP_RCLONE_PATH} not reachable"

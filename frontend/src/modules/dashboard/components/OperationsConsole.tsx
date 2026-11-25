@@ -1,143 +1,89 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { orderTotalCents } from "../../../app/adminHelpers";
 import { currencyFromCents, formatOrderDate, formatRelativeTime } from "../../../shared/formatters";
+import { useNotifications } from "../../../shared/notifications";
 import type { ActivityItem, AdminDashboardPayload } from "../types";
-import type { Order } from "../../orders/types";
-import type { Payment, PaymentStatus } from "../../payments/types";
+import type { FulfillmentStatus, Order, UpdateOrderFulfillmentInput } from "../../orders/types";
+import type { Payment } from "../../payments/types";
+import { buildOperationsQueueItem, type Priority } from "./operationsQueue";
 
 type SavedView =
-  "all" | "requires-action" | "high-priority" | "payment-failed" | "fulfillment-delayed" | "recent";
-type Priority = "High" | "Medium" | "Normal" | "Resolved";
+  | "all"
+  | "requires-action"
+  | "high-priority"
+  | "payment-issues"
+  | "payment-failed"
+  | "fulfillment-delayed"
+  | "recent";
 type SortKey = "id" | "customer" | "value" | "priority" | "updated";
-
-type QueueItem = {
-  assignedTo: string;
-  issue: string;
-  order: Order;
-  payment: Payment | null;
-  paymentStatus: PaymentStatus | "Not recorded";
-  priority: Priority;
-  requiresAction: boolean;
-  updatedAt: string;
-};
 
 type OperationsConsoleProps = {
   activity: ActivityItem[];
+  canCreateOrders?: boolean;
+  canReadOrders?: boolean;
+  canReadPayments?: boolean;
   canRefresh: boolean;
+  canUpdateOrders?: boolean;
   dashboard: AdminDashboardPayload;
   demoMode: boolean;
-  onOpenFulfillment: () => void;
-  onOpenOrders: () => void;
-  onOpenPayments: () => void;
+  onOpenFulfillment?: () => void;
+  onOpenOrders?: () => void;
+  onOpenPayments?: () => void;
+  onOpenSelectedOrders?: (orderIds: number[]) => void;
   onRefresh: () => void;
+  onUpdateOrderFulfillment?: (
+    orderId: number,
+    input: UpdateOrderFulfillmentInput
+  ) => Promise<Order>;
   orders: Order[];
   payments: Payment[];
 };
 
+const NEXT_FULFILLMENT_STAGE: Record<
+  "pickup" | "delivery",
+  Partial<Record<FulfillmentStatus, FulfillmentStatus>>
+> = {
+  pickup: {
+    received: "picking",
+    picking: "packed",
+    packed: "ready_for_pickup",
+    ready_for_pickup: "completed"
+  },
+  delivery: {
+    received: "picking",
+    picking: "packed",
+    packed: "out_for_delivery",
+    out_for_delivery: "delivered"
+  }
+};
+
+function nextBulkFulfillmentStatus(order: Order): FulfillmentStatus | null {
+  return NEXT_FULFILLMENT_STAGE[order.fulfillment_method]?.[order.fulfillment_status] ?? null;
+}
+
+function formatOrderChannel(channel?: string): string {
+  const normalized = (channel ?? "web").trim().toLowerCase();
+  if (normalized === "admin") return "Admin";
+  if (normalized === "pos") return "POS";
+  if (normalized === "web" || !normalized) return "Web";
+  return `${normalized.charAt(0).toUpperCase()}${normalized.slice(1)}`;
+}
+
+function escapeCsvCell(value: string): string {
+  return `"${value.replaceAll('"', '""')}"`;
+}
+
 const savedViews: { label: string; value: SavedView }[] = [
   { label: "Requires action", value: "requires-action" },
   { label: "High priority", value: "high-priority" },
+  { label: "Payment issues", value: "payment-issues" },
   { label: "Payment failed", value: "payment-failed" },
   { label: "Fulfilment delayed", value: "fulfillment-delayed" },
   { label: "Recently updated", value: "recent" }
 ];
 
 const priorityRank: Record<Priority, number> = { High: 0, Medium: 1, Normal: 2, Resolved: 3 };
-
-function newestPayment(orderId: number, payments: Payment[]): Payment | null {
-  return (
-    payments
-      .filter((payment) => payment.order_id === orderId)
-      .sort((left, right) => Date.parse(right.updated_at) - Date.parse(left.updated_at))[0] ?? null
-  );
-}
-
-function makeQueueItem(order: Order, payments: Payment[]): QueueItem {
-  const payment = newestPayment(order.id, payments);
-  const paymentStatus = payment?.status ?? "Not recorded";
-  const latestFulfillment = order.fulfillment_history.at(-1);
-  const updatedAt = [payment?.updated_at, latestFulfillment?.happened_at, order.created_at]
-    .filter((value): value is string => Boolean(value))
-    .sort((left, right) => Date.parse(right) - Date.parse(left))[0];
-
-  if (paymentStatus === "Failed") {
-    return {
-      assignedTo: latestFulfillment?.changed_by ?? "Unassigned",
-      issue: "Payment could not be verified",
-      order,
-      payment,
-      paymentStatus,
-      priority: "High",
-      requiresAction: true,
-      updatedAt
-    };
-  }
-  if (paymentStatus === "Not recorded") {
-    return {
-      assignedTo: "Unassigned",
-      issue: "Payment has not been recorded",
-      order,
-      payment,
-      paymentStatus,
-      priority: "High",
-      requiresAction: true,
-      updatedAt
-    };
-  }
-  if (paymentStatus === "Pending") {
-    return {
-      assignedTo: latestFulfillment?.changed_by ?? "Unassigned",
-      issue: "Payment is awaiting settlement",
-      order,
-      payment,
-      paymentStatus,
-      priority: "Medium",
-      requiresAction: true,
-      updatedAt
-    };
-  }
-  if (order.fulfillment_status === "received" || order.fulfillment_status === "picking") {
-    return {
-      assignedTo: latestFulfillment?.changed_by ?? "Unassigned",
-      issue:
-        order.fulfillment_status === "received"
-          ? "Fulfilment has not started"
-          : "Picking is still in progress",
-      order,
-      payment,
-      paymentStatus,
-      priority: "Medium",
-      requiresAction: true,
-      updatedAt
-    };
-  }
-  if (
-    order.fulfillment_status === "canceled" ||
-    order.fulfillment_status === "completed" ||
-    order.fulfillment_status === "delivered"
-  ) {
-    return {
-      assignedTo: latestFulfillment?.changed_by ?? "System",
-      issue: order.fulfillment_status === "canceled" ? "Order cancelled" : "Order completed",
-      order,
-      payment,
-      paymentStatus,
-      priority: "Resolved",
-      requiresAction: false,
-      updatedAt
-    };
-  }
-  return {
-    assignedTo: latestFulfillment?.changed_by ?? "Unassigned",
-    issue: "Fulfilment is progressing",
-    order,
-    payment,
-    paymentStatus,
-    priority: "Normal",
-    requiresAction: false,
-    updatedAt
-  };
-}
 
 function statusClass(value: string): string {
   return value.toLowerCase().replaceAll(" ", "-").replaceAll("_", "-");
@@ -235,16 +181,23 @@ function SvgIcon({
 
 export function OperationsConsole({
   activity,
+  canCreateOrders = true,
+  canReadOrders = true,
+  canReadPayments = true,
   canRefresh,
+  canUpdateOrders = false,
   dashboard,
   demoMode,
   onOpenFulfillment,
   onOpenOrders,
   onOpenPayments,
+  onOpenSelectedOrders,
   onRefresh,
+  onUpdateOrderFulfillment,
   orders,
   payments
 }: OperationsConsoleProps) {
+  const { notify, notifyError } = useNotifications();
   const [savedView, setSavedView] = useState<SavedView>("requires-action");
   const [query, setQuery] = useState("");
   const [paymentFilter, setPaymentFilter] = useState("all");
@@ -256,47 +209,110 @@ export function OperationsConsole({
     direction: "asc"
   });
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [isBulkAdvancing, setIsBulkAdvancing] = useState(false);
   const [detailId, setDetailId] = useState<number | null>(null);
   const [showMobileFilters, setShowMobileFilters] = useState(false);
-  const [referenceNow, setReferenceNow] = useState(0);
+  const [referenceNow, setReferenceNow] = useState(() => Date.now());
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const drawerRef = useRef<HTMLElement | null>(null);
   const openerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     const updateClock = () => setReferenceNow(Date.now());
-    const initialTick = window.setTimeout(updateClock, 0);
     const intervalId = window.setInterval(updateClock, 60_000);
     return () => {
-      window.clearTimeout(initialTick);
       window.clearInterval(intervalId);
     };
   }, []);
 
+  const newestPaymentByOrderId = useMemo(() => {
+    const map = new Map<number, { payment: Payment; updatedAtMs: number }>();
+    for (const payment of payments) {
+      const updatedAtMs = Date.parse(payment.updated_at) || 0;
+      const existing = map.get(payment.order_id);
+      if (!existing || updatedAtMs > existing.updatedAtMs) {
+        map.set(payment.order_id, { payment, updatedAtMs });
+      }
+    }
+    return map;
+  }, [payments]);
+
   const queue = useMemo(
-    () => orders.map((order) => makeQueueItem(order, payments)),
-    [orders, payments]
+    () =>
+      orders.map((order) =>
+        buildOperationsQueueItem(
+          order,
+          newestPaymentByOrderId.get(order.id)?.payment ?? null,
+          canReadPayments
+        )
+      ),
+    [canReadPayments, newestPaymentByOrderId, orders]
   );
-  const paymentIssues = queue.filter(
-    (item) =>
-      item.paymentStatus === "Failed" ||
-      item.paymentStatus === "Pending" ||
-      item.paymentStatus === "Not recorded"
-  ).length;
-  const delayed = queue.filter(
-    (item) =>
-      item.order.fulfillment_status === "received" || item.order.fulfillment_status === "picking"
-  ).length;
-  const requiresAction = queue.filter((item) => item.requiresAction).length;
-  const highPriority = queue.filter((item) => item.priority === "High").length;
-  const detailItem = queue.find((item) => item.order.id === detailId) ?? null;
-  const latestTimestamp = queue
-    .map((item) => item.updatedAt)
-    .sort((left, right) => Date.parse(right) - Date.parse(left))[0];
+
+  const {
+    paymentIssues,
+    delayed,
+    requiresAction,
+    highPriority,
+    latestTimestamp,
+    latestTimestampMs
+  } = useMemo(() => {
+    let issuesCount = 0;
+    let delayedCount = 0;
+    let actionCount = 0;
+    let highCount = 0;
+    let maxUpdatedAt = "";
+    let maxUpdatedAtMs = 0;
+
+    for (const item of queue) {
+      const isCanceled = item.order.fulfillment_status === "canceled";
+      if (
+        !isCanceled &&
+        (item.paymentStatus === "Failed" ||
+          item.paymentStatus === "Pending" ||
+          item.paymentStatus === "Not recorded")
+      ) {
+        issuesCount += 1;
+      }
+      if (
+        item.order.fulfillment_status === "received" ||
+        item.order.fulfillment_status === "picking"
+      ) {
+        delayedCount += 1;
+      }
+      if (item.requiresAction) {
+        actionCount += 1;
+      }
+      if (item.priority === "High") {
+        highCount += 1;
+      }
+      if (item.updatedAtMs > maxUpdatedAtMs) {
+        maxUpdatedAtMs = item.updatedAtMs;
+        maxUpdatedAt = item.updatedAt;
+      }
+    }
+
+    return {
+      paymentIssues: issuesCount,
+      delayed: delayedCount,
+      requiresAction: actionCount,
+      highPriority: highCount,
+      latestTimestamp: maxUpdatedAt,
+      latestTimestampMs: maxUpdatedAtMs
+    };
+  }, [queue]);
+
+  const detailItem = useMemo(
+    () => (detailId === null ? null : (queue.find((item) => item.order.id === detailId) ?? null)),
+    [detailId, queue]
+  );
+
+  const effectiveNow =
+    dateFilter !== "all" || savedView === "recent" ? referenceNow || latestTimestampMs : 0;
 
   const filteredQueue = useMemo(() => {
     const lowerQuery = query.trim().toLowerCase();
-    const now = referenceNow || (latestTimestamp ? Date.parse(latestTimestamp) : 0);
+    const now = effectiveNow;
     const filtered = queue.filter((item) => {
       const matchesQuery =
         !lowerQuery ||
@@ -311,7 +327,7 @@ export function OperationsConsole({
       const matchesMethod =
         methodFilter === "all" || item.order.fulfillment_method === methodFilter;
       const matchesPriority = priorityFilter === "all" || item.priority === priorityFilter;
-      const age = now - Date.parse(item.updatedAt);
+      const age = now - item.updatedAtMs;
       const matchesDate =
         dateFilter === "all" ||
         (dateFilter === "today" && age <= 86_400_000) ||
@@ -321,7 +337,14 @@ export function OperationsConsole({
         savedView === "all" ||
         (savedView === "requires-action" && item.requiresAction) ||
         (savedView === "high-priority" && item.priority === "High") ||
-        (savedView === "payment-failed" && item.paymentStatus === "Failed") ||
+        (savedView === "payment-issues" &&
+          item.order.fulfillment_status !== "canceled" &&
+          (item.paymentStatus === "Failed" ||
+            item.paymentStatus === "Pending" ||
+            item.paymentStatus === "Not recorded")) ||
+        (savedView === "payment-failed" &&
+          item.order.fulfillment_status !== "canceled" &&
+          item.paymentStatus === "Failed") ||
         (savedView === "fulfillment-delayed" &&
           (item.order.fulfillment_status === "received" ||
             item.order.fulfillment_status === "picking")) ||
@@ -340,25 +363,28 @@ export function OperationsConsole({
       const factor = sort.direction === "asc" ? 1 : -1;
       if (sort.key === "id") return (left.order.id - right.order.id) * factor;
       if (sort.key === "value")
-        return (left.order.subtotal_cents - right.order.subtotal_cents) * factor;
+        return (orderTotalCents(left.order) - orderTotalCents(right.order)) * factor;
       if (sort.key === "priority")
         return (priorityRank[left.priority] - priorityRank[right.priority]) * factor;
-      if (sort.key === "updated")
-        return (Date.parse(left.updatedAt) - Date.parse(right.updatedAt)) * factor;
+      if (sort.key === "updated") return (left.updatedAtMs - right.updatedAtMs) * factor;
       return left.order.customer_name.localeCompare(right.order.customer_name) * factor;
     });
   }, [
     dateFilter,
-    latestTimestamp,
+    effectiveNow,
     methodFilter,
     paymentFilter,
     priorityFilter,
     query,
     queue,
-    referenceNow,
     savedView,
     sort
   ]);
+
+  const visibleSelectedIds = useMemo(() => {
+    const visible = new Set(filteredQueue.map((item) => item.order.id));
+    return new Set([...selectedIds].filter((id) => visible.has(id)));
+  }, [filteredQueue, selectedIds]);
 
   const allVisibleSelected =
     filteredQueue.length > 0 && filteredQueue.every((item) => selectedIds.has(item.order.id));
@@ -438,7 +464,7 @@ export function OperationsConsole({
 
   const selectView = (view: SavedView) => {
     setSavedView(view);
-    if (view !== "payment-failed") setPaymentFilter("all");
+    setPaymentFilter("all");
     setPriorityFilter("all");
   };
 
@@ -487,10 +513,14 @@ export function OperationsConsole({
     },
     {
       label: "Payment issues",
-      value: paymentIssues,
-      detail: paymentIssues ? "Review before fulfilment" : "No exceptions",
-      tone: paymentIssues ? "danger" : "success",
-      view: "payment-failed" as SavedView
+      value: canReadPayments ? paymentIssues : "—",
+      detail: !canReadPayments
+        ? "Requires payment access"
+        : paymentIssues
+          ? "Review before fulfilment"
+          : "No exceptions",
+      tone: !canReadPayments ? "neutral" : paymentIssues ? "danger" : "success",
+      view: "payment-issues" as SavedView
     },
     {
       label: "Fulfilment delayed",
@@ -511,7 +541,7 @@ export function OperationsConsole({
               {demoMode ? "Demo data" : "Systems operational"}
             </span>
           </div>
-          <h2 id="console-title">OPT Console</h2>
+          <h2 id="console-title">Ekoway Console</h2>
           <p>
             Monitor exceptions, prioritise urgent orders and take action without leaving the queue.
           </p>
@@ -543,10 +573,12 @@ export function OperationsConsole({
             <SvgIcon name="refresh" />
             Refresh
           </button>
-          <button className="console-primary-button" onClick={onOpenOrders} type="button">
-            <SvgIcon name="orders" />
-            Create order
-          </button>
+          {canCreateOrders && onOpenOrders ? (
+            <button className="console-primary-button" onClick={onOpenOrders} type="button">
+              <SvgIcon name="orders" />
+              Create order
+            </button>
+          ) : null}
         </div>
       </header>
 
@@ -595,9 +627,11 @@ export function OperationsConsole({
               Verify settlement or failure details before releasing affected orders to fulfilment.
             </p>
           </div>
-          <button onClick={onOpenPayments} type="button">
-            Review payments <SvgIcon name="chevron" />
-          </button>
+          {canReadPayments && onOpenPayments ? (
+            <button onClick={onOpenPayments} type="button">
+              Review payments <SvgIcon name="chevron" />
+            </button>
+          ) : null}
         </aside>
       ) : null}
 
@@ -709,14 +743,120 @@ export function OperationsConsole({
           ) : null}
         </div>
 
-        {selectedIds.size > 0 ? (
+        {visibleSelectedIds.size > 0 ? (
           <div className="console-bulk-bar" role="status">
-            <strong>{selectedIds.size} selected</strong>
+            <strong>{visibleSelectedIds.size} selected</strong>
             <span>Bulk actions apply only to the selected orders.</span>
             <div>
-              <button onClick={onOpenOrders} type="button">
-                Review selected
+              {onUpdateOrderFulfillment && canUpdateOrders ? (
+                <button
+                  disabled={
+                    isBulkAdvancing ||
+                    !filteredQueue.some(
+                      (item) =>
+                        visibleSelectedIds.has(item.order.id) &&
+                        nextBulkFulfillmentStatus(item.order) !== null
+                    )
+                  }
+                  onClick={() => {
+                    const eligible = filteredQueue
+                      .filter((item) => visibleSelectedIds.has(item.order.id))
+                      .map((item) => ({
+                        order: item.order,
+                        next: nextBulkFulfillmentStatus(item.order)
+                      }))
+                      .filter(
+                        (entry): entry is { order: Order; next: FulfillmentStatus } =>
+                          entry.next !== null
+                      );
+                    if (eligible.length === 0) return;
+                    setIsBulkAdvancing(true);
+                    void (async () => {
+                      const succeededIds = new Set<number>();
+                      for (const entry of eligible) {
+                        try {
+                          await onUpdateOrderFulfillment(entry.order.id, {
+                            to_status: entry.next,
+                            note: "Advanced via bulk action"
+                          });
+                          succeededIds.add(entry.order.id);
+                        } catch (error) {
+                          notifyError(error, {
+                            operation: `advance order #${entry.order.id}`,
+                            scope: "orders"
+                          });
+                        }
+                      }
+                      setIsBulkAdvancing(false);
+                      if (succeededIds.size > 0) {
+                        setSelectedIds(
+                          (current) => new Set([...current].filter((id) => !succeededIds.has(id)))
+                        );
+                        notify({
+                          severity: "success",
+                          title: "Orders updated",
+                          message: `Advanced ${succeededIds.size} ${succeededIds.size === 1 ? "order" : "orders"} to the next stage.`,
+                          scope: "orders"
+                        });
+                      }
+                    })();
+                  }}
+                  type="button"
+                >
+                  {isBulkAdvancing ? "Advancing..." : "Advance stage"}
+                </button>
+              ) : null}
+              <button
+                onClick={() => {
+                  const chosen = filteredQueue.filter((item) =>
+                    visibleSelectedIds.has(item.order.id)
+                  );
+                  if (chosen.length === 0) return;
+                  const rows = [
+                    ["Order #", "Customer", "Email", "Channel", "Method", "Status", "Total (MYR)"]
+                      .map(escapeCsvCell)
+                      .join(","),
+                    ...chosen.map((item) =>
+                      [
+                        `#${item.order.id}`,
+                        item.order.customer_name,
+                        item.order.customer_email,
+                        formatOrderChannel(item.order.channel),
+                        item.order.fulfillment_method,
+                        item.order.fulfillment_status,
+                        (orderTotalCents(item.order) / 100).toFixed(2)
+                      ]
+                        .map(escapeCsvCell)
+                        .join(",")
+                    )
+                  ];
+                  const blob = new Blob([rows.join("\n")], { type: "text/csv;charset=utf-8" });
+                  const url = URL.createObjectURL(blob);
+                  const anchor = document.createElement("a");
+                  anchor.href = url;
+                  anchor.download = `ekoway-selected-orders-${chosen.length}.csv`;
+                  anchor.click();
+                  URL.revokeObjectURL(url);
+                }}
+                type="button"
+              >
+                Export CSV
               </button>
+              {onOpenSelectedOrders || onOpenOrders ? (
+                <button
+                  onClick={() => {
+                    const ids = Array.from(visibleSelectedIds);
+                    if (onOpenSelectedOrders) {
+                      onOpenSelectedOrders(ids);
+                    } else {
+                      onOpenOrders?.();
+                    }
+                  }}
+                  type="button"
+                >
+                  Open in Orders
+                </button>
+              ) : null}
               <button onClick={() => setSelectedIds(new Set())} type="button">
                 Clear selection
               </button>
@@ -808,8 +948,10 @@ export function OperationsConsole({
                     <strong>{item.order.customer_name}</strong>
                     <small>{item.order.customer_email}</small>
                   </td>
-                  <td>Online store</td>
-                  <td className="console-money">{currencyFromCents(item.order.subtotal_cents)}</td>
+                  <td>{formatOrderChannel(item.order.channel)}</td>
+                  <td className="console-money">
+                    {currencyFromCents(orderTotalCents(item.order))}
+                  </td>
                   <td>
                     <span className={`console-status ${statusClass(item.paymentStatus)}`}>
                       {item.paymentStatus}
@@ -853,11 +995,17 @@ export function OperationsConsole({
               <span>
                 <SvgIcon name="search" />
               </span>
-              <h4>No matching orders</h4>
-              <p>Try another saved view or clear the filters to see more work.</p>
-              <button className="console-secondary-button" onClick={clearFilters} type="button">
-                Clear all filters
-              </button>
+              <h4>{!canReadOrders ? "Order queue unavailable" : "No matching orders"}</h4>
+              <p>
+                {!canReadOrders
+                  ? "Your role does not include permission to list orders in the operational queue."
+                  : "Try another saved view or clear the filters to see more work."}
+              </p>
+              {canReadOrders ? (
+                <button className="console-secondary-button" onClick={clearFilters} type="button">
+                  Clear all filters
+                </button>
+              ) : null}
             </div>
           ) : null}
         </div>
@@ -866,7 +1014,7 @@ export function OperationsConsole({
           {filteredQueue.map((item) => (
             <article className="console-mobile-card" key={item.order.id}>
               <header>
-                <label>
+                <div className="console-mobile-card__select">
                   <input
                     aria-label={`Select order ${item.order.id}`}
                     checked={selectedIds.has(item.order.id)}
@@ -876,7 +1024,7 @@ export function OperationsConsole({
                   <button onClick={() => setDetailId(item.order.id)} type="button">
                     #{item.order.id}
                   </button>
-                </label>
+                </div>
                 <span className={`console-priority ${item.priority.toLowerCase()}`}>
                   <i />
                   {item.priority}
@@ -893,7 +1041,7 @@ export function OperationsConsole({
                 </span>
               </div>
               <footer>
-                <strong>{currencyFromCents(item.order.subtotal_cents)}</strong>
+                <strong>{currencyFromCents(orderTotalCents(item.order))}</strong>
                 <button onClick={() => setDetailId(item.order.id)} type="button">
                   View details <SvgIcon name="chevron" />
                 </button>
@@ -980,11 +1128,11 @@ export function OperationsConsole({
                 <dl className="console-detail-grid">
                   <div>
                     <dt>Order value</dt>
-                    <dd>{currencyFromCents(detailItem.order.subtotal_cents)}</dd>
+                    <dd>{currencyFromCents(orderTotalCents(detailItem.order))}</dd>
                   </div>
                   <div>
                     <dt>Channel</dt>
-                    <dd>Online store</dd>
+                    <dd>{formatOrderChannel(detailItem.order.channel)}</dd>
                   </div>
                   <div>
                     <dt>Method</dt>
@@ -1075,14 +1223,28 @@ export function OperationsConsole({
                 </div>
               </section>
             </div>
-            <footer>
-              <button className="console-secondary-button" onClick={onOpenPayments} type="button">
-                Open payments
-              </button>
-              <button className="console-primary-button" onClick={onOpenFulfillment} type="button">
-                Update fulfilment
-              </button>
-            </footer>
+            {onOpenPayments || onOpenFulfillment ? (
+              <footer>
+                {onOpenPayments ? (
+                  <button
+                    className="console-secondary-button"
+                    onClick={onOpenPayments}
+                    type="button"
+                  >
+                    Open payments
+                  </button>
+                ) : null}
+                {onOpenFulfillment ? (
+                  <button
+                    className="console-primary-button"
+                    onClick={onOpenFulfillment}
+                    type="button"
+                  >
+                    Update fulfilment
+                  </button>
+                ) : null}
+              </footer>
+            ) : null}
           </aside>
         </div>
       ) : null}

@@ -1,11 +1,18 @@
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex as StdMutex, OnceLock},
+};
+
 use anyhow::Result;
 use axum::http::StatusCode;
 use sqlx::PgPool;
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::{
+    db,
     error::{self, HttpError},
     modules::{audit, auth::model::AdminIdentity},
-    security::{hash_password, verify_password},
+    security::{hash_password_async, verify_password_async},
 };
 
 use super::{
@@ -16,6 +23,44 @@ use super::{
     model::{ADMIN_PERMISSIONS_PAGE, AdminUser, PermissionAction},
     repository,
 };
+
+const MIN_ADMIN_PASSWORD_LENGTH: usize = 8;
+const MAX_ADMIN_PASSWORD_LENGTH: usize = 128;
+
+fn self_password_lock(user_id: i32) -> Arc<AsyncMutex<()>> {
+    static LOCKS: OnceLock<StdMutex<HashMap<i32, Arc<AsyncMutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
+    let mut guard = map.lock().expect("self password lock map");
+    if guard.len() > 2048 {
+        guard.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
+    guard
+        .entry(user_id)
+        .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+        .clone()
+}
+
+fn validate_admin_password(password: &str) -> Result<(), HttpError> {
+    if password.trim().is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Password cannot be empty.".to_string(),
+        ));
+    }
+    if password.len() < MIN_ADMIN_PASSWORD_LENGTH {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("Password must be at least {MIN_ADMIN_PASSWORD_LENGTH} characters."),
+        ));
+    }
+    if password.len() > MAX_ADMIN_PASSWORD_LENGTH {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("Password must be at most {MAX_ADMIN_PASSWORD_LENGTH} characters."),
+        ));
+    }
+    Ok(())
+}
 
 pub async fn list_users(
     pool: &PgPool,
@@ -35,18 +80,22 @@ pub async fn create_user(
 ) -> Result<AdminUser, HttpError> {
     ensure_permission(pool, identity, PermissionAction::Create).await?;
     ensure_can_manage_super_admin(pool, identity, None, Some(input.role_id)).await?;
+    validate_admin_password(&input.password)?;
 
-    let password_hash = hash_password(&input.password).map_err(error::map_admin_error)?;
+    let password_hash = hash_password_async(input.password.clone())
+        .await
+        .map_err(error::map_admin_error)?;
 
-    let user = repository::create_admin_user(
+    let user = repository::create_admin_user_as_actor(
         pool,
         &input.username,
         &input.display_name,
         &password_hash,
         input.role_id,
+        identity.user_id,
     )
     .await
-    .map_err(error::map_admin_error)?;
+    .map_err(map_admin_management_error)?;
 
     audit::service::record_event(
         pool,
@@ -134,7 +183,16 @@ pub async fn admin_reset_password(
     input: &AdminResetPasswordInput,
 ) -> Result<(), HttpError> {
     ensure_permission(pool, identity, PermissionAction::Update).await?;
-    let password_hash = hash_password(&input.new_password).map_err(error::map_admin_error)?;
+    if target_id == identity.user_id {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Use your account password form to change your own password.".to_string(),
+        ));
+    }
+    validate_admin_password(&input.new_password)?;
+    let password_hash = hash_password_async(input.new_password.clone())
+        .await
+        .map_err(error::map_admin_error)?;
 
     repository::reset_admin_user_password(pool, target_id, &password_hash, identity.user_id)
         .await
@@ -158,6 +216,20 @@ pub async fn change_own_password(
     identity: &AdminIdentity,
     input: &ChangeOwnPasswordInput,
 ) -> Result<(), HttpError> {
+    let lock = self_password_lock(identity.user_id);
+    let _guard = lock.lock().await;
+
+    let throttle_key = format!("selfpw:{}", identity.username);
+    let (failures, _) = db::count_recent_admin_login_failures(pool, &throttle_key, "self")
+        .await
+        .map_err(|error| error::map_admin_query_error("password throttle check failed", error))?;
+    if failures >= 5 {
+        return Err((
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many failed password confirmation attempts. Try again later.".to_string(),
+        ));
+    }
+
     let credentials = repository::fetch_admin_user_by_id(pool, identity.user_id)
         .await
         .map_err(|error| error::map_admin_query_error("admin user lookup failed", error))?
@@ -168,22 +240,31 @@ pub async fn change_own_password(
             )
         })?;
 
-    if !verify_password(&input.current_password, &credentials.password_hash) {
+    let current_ok = input.current_password.len() <= MAX_ADMIN_PASSWORD_LENGTH
+        && verify_password_async(
+            input.current_password.clone(),
+            credentials.password_hash.clone(),
+        )
+        .await
+        .map_err(error::map_admin_error)?;
+    if !current_ok {
+        let _ = db::record_admin_login_failure(pool, &throttle_key, "self").await;
         return Err((
             StatusCode::BAD_REQUEST,
             "Current password is incorrect.".to_string(),
         ));
     }
 
-    let password_hash = hash_password(&input.new_password).map_err(error::map_admin_error)?;
-
-    repository::update_admin_user_password(pool, identity.user_id, &password_hash)
+    validate_admin_password(&input.new_password)?;
+    let password_hash = hash_password_async(input.new_password.clone())
         .await
         .map_err(error::map_admin_error)?;
 
-    repository::delete_admin_sessions_for_user(pool, identity.user_id)
+    repository::change_own_password_tx(pool, identity.user_id, &password_hash)
         .await
         .map_err(error::map_admin_error)?;
+
+    let _ = db::clear_admin_login_failures(pool, &throttle_key).await;
 
     audit::service::record_event(
         pool,
@@ -254,10 +335,15 @@ async fn ensure_can_manage_super_admin(
 
 fn map_admin_management_error(error: anyhow::Error) -> HttpError {
     let message = error.to_string();
+    if message == "Admin session is no longer valid." {
+        return (StatusCode::UNAUTHORIZED, message);
+    }
     if matches!(
         message.as_str(),
         "Only a Super Admin can manage a Super Admin account."
             | "Only a Super Admin can assign the Super Admin role."
+            | "Administrators cannot manage accounts or roles with permissions they do not hold."
+            | "This admin role does not have enough admin user privileges."
     ) {
         return (StatusCode::FORBIDDEN, message);
     }

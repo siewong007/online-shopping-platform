@@ -1,10 +1,12 @@
+use std::net::SocketAddr;
+
 use axum::{
     Json,
-    extract::State,
+    extract::{ConnectInfo, Path, State},
     http::{HeaderMap, StatusCode},
 };
 
-use crate::{app_state::AppState, error, models::AdminIdentity, modules::auth::service};
+use crate::{app_state::AppState, client_ip, error, models::AdminIdentity, modules::auth::service};
 
 use super::{dto, service as mfa_service};
 
@@ -33,9 +35,12 @@ pub async fn status(
 
 pub async fn login_verify(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(input): Json<dto::AdminMfaLoginVerifyInput>,
 ) -> Result<Json<crate::models::AdminAuthPayload>, error::HttpError> {
-    mfa_service::complete_login(&state.pool, &state.mfa, &input)
+    let source_ip = client_ip::rate_limit_ip(&headers, peer, state.trust_proxy);
+    mfa_service::complete_login(&state.pool, &state.mfa, &input, &source_ip)
         .await
         .map(Json)
 }
@@ -89,5 +94,14 @@ pub async fn disable_factor(
 ) -> Result<StatusCode, error::HttpError> {
     let _bearer_token = service::bearer_token_from_headers(&headers)?;
     mfa_service::disable_factor(&state.pool, &identity, &state.mfa, &input).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn admin_reset_user_mfa(
+    State(state): State<AppState>,
+    Path(user_id): Path<i32>,
+    identity: AdminIdentity,
+) -> Result<StatusCode, error::HttpError> {
+    mfa_service::admin_reset_mfa(&state.pool, &identity, user_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -54,7 +54,7 @@ pub async fn lookup_customer_portal(
         &state.pool,
         email,
         order_id,
-        &client_ip::client_ip(&headers, peer, state.trust_proxy),
+        &client_ip::rate_limit_ip(&headers, peer, state.trust_proxy),
     )
     .await
     .map(Json)
@@ -74,10 +74,15 @@ pub async fn customer_portal_profiles(
     )
     .await?;
 
-    service::fetch_customer_portal_profiles(&state.pool, query.limit, query.before)
-        .await
-        .map(Json)
-        .map_err(|error| error::map_admin_query_error("customer portal query failed", error))
+    service::fetch_customer_portal_profiles(
+        &state.pool,
+        query.limit,
+        query.before,
+        query.q.as_deref(),
+    )
+    .await
+    .map(Json)
+    .map_err(|error| error::map_admin_query_error("customer portal query failed", error))
 }
 
 pub async fn create_customer_portal_profile(

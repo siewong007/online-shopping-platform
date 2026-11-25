@@ -2,7 +2,66 @@ use crate::models::*;
 use anyhow::{Result, anyhow, bail};
 use sqlx::PgPool;
 
+fn is_valid_category_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 64
+        && slug != "all"
+        && !slug.starts_with('-')
+        && !slug.ends_with('-')
+        && !slug.contains("--")
+        && slug
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+fn sqlx_error_code(err: &sqlx::Error) -> Option<String> {
+    err.as_database_error()
+        .and_then(|db_err| db_err.code().map(|code| code.into_owned()))
+}
+
+pub(crate) fn validate_first_party_product_image_path(image_url: &str) -> Result<()> {
+    if image_url
+        .bytes()
+        .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
+    {
+        bail!("image_url must not contain whitespace or control characters");
+    }
+    let lower = image_url.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("/product-images/") else {
+        bail!("image_url must use Ekoway-controlled /product-images/ storage");
+    };
+    if rest.is_empty()
+        || rest.starts_with('/')
+        || rest.contains("//")
+        || image_url.contains("..")
+        || image_url.contains('\\')
+        || image_url.contains('?')
+        || image_url.contains('#')
+    {
+        bail!("image_url contains an unsafe path segment");
+    }
+    let matched_ext = [".webp", ".png", ".jpg", ".jpeg", ".gif"]
+        .iter()
+        .find(|extension| rest.ends_with(**extension))
+        .ok_or_else(|| anyhow!("image_url must end in WebP, PNG, JPEG, or GIF"))?;
+    let without_ext = &rest[..rest.len() - matched_ext.len()];
+    let filename = without_ext.rsplit('/').next().unwrap_or("");
+    if filename.is_empty() {
+        bail!("image_url contains an unsafe path segment");
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_product_image_url(image_url: &str) -> Result<()> {
+    if image_url.is_empty() {
+        return Ok(());
+    }
+    if image_url
+        .bytes()
+        .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
+    {
+        bail!("Product image URL must not contain whitespace or control characters.");
+    }
     let lower = image_url.to_ascii_lowercase();
     let supported_local_image = [
         "data:image/png;base64,",
@@ -14,21 +73,19 @@ pub(crate) fn validate_product_image_url(image_url: &str) -> Result<()> {
     .iter()
     .any(|prefix| lower.starts_with(prefix));
 
-    let supported_first_party_path = lower.starts_with("/product-images/")
-        && !image_url.contains("..")
-        && !image_url.contains('\\')
-        && !image_url.contains('?')
-        && !image_url.contains('#')
-        && [".png", ".jpg", ".jpeg", ".webp", ".gif"]
-            .iter()
-            .any(|extension| lower.ends_with(extension));
+    if lower.starts_with("/product-images/") {
+        return validate_first_party_product_image_path(image_url);
+    }
 
-    if !image_url.is_empty()
-        && !lower.starts_with("http://")
-        && !lower.starts_with("https://")
-        && !supported_local_image
-        && !supported_first_party_path
-    {
+    let valid_http = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+        .is_some_and(|after_scheme| {
+            let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+            !authority.is_empty()
+        });
+
+    if !valid_http && !supported_local_image {
         bail!("Product image must be an uploaded PNG, JPEG, WebP, GIF, or a valid http/https URL.");
     }
 
@@ -36,32 +93,40 @@ pub(crate) fn validate_product_image_url(image_url: &str) -> Result<()> {
 }
 
 pub async fn fetch_admin_catalog(pool: &PgPool) -> Result<AdminCatalogPayload> {
-    let categories = sqlx::query_as::<_, Category>(
-        r#"
-        SELECT slug, name, teaser
-        FROM categories
-        ORDER BY sort_order
-        "#,
-    )
-    .fetch_all(pool)
-    .await?;
+    let categories_fut = async {
+        sqlx::query_as::<_, Category>(
+            r#"
+            SELECT slug, name, teaser
+            FROM categories
+            ORDER BY sort_order
+            "#,
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(anyhow::Error::from)
+    };
 
-    let products = sqlx::query_as::<_, Product>(
-        r#"
-        SELECT products.id, products.name, products.category_slug, products.price_cents, products.badge,
-               products.description, products.tone, products.featured, products.stock_quantity,
-               products.low_stock_threshold, products.image_url,
-               review_stats.avg_rating, COALESCE(review_stats.review_count, 0) AS review_count
-        FROM products
-        LEFT JOIN (
-            SELECT product_id, AVG(rating)::float8 AS avg_rating, COUNT(*)::bigint AS review_count
-            FROM product_reviews GROUP BY product_id
-        ) review_stats ON review_stats.product_id = products.id
-        ORDER BY products.sort_order
-        "#,
-    )
-    .fetch_all(pool)
-    .await?;
+    let products_fut = async {
+        sqlx::query_as::<_, Product>(
+            r#"
+            SELECT products.id, products.name, products.category_slug, products.price_cents, products.badge,
+                   products.description, products.tone, products.featured, products.stock_quantity,
+                   products.low_stock_threshold, products.image_url,
+                   review_stats.avg_rating, COALESCE(review_stats.review_count, 0) AS review_count
+            FROM products
+            LEFT JOIN (
+                SELECT product_id, AVG(rating)::float8 AS avg_rating, COUNT(*)::bigint AS review_count
+                FROM product_reviews GROUP BY product_id
+            ) review_stats ON review_stats.product_id = products.id
+            ORDER BY products.sort_order
+            "#,
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(anyhow::Error::from)
+    };
+
+    let (categories, products) = tokio::try_join!(categories_fut, products_fut)?;
 
     Ok(AdminCatalogPayload {
         categories,
@@ -76,6 +141,11 @@ pub async fn create_category(pool: &PgPool, input: &CreateCategoryInput) -> Resu
 
     if slug.is_empty() || name.is_empty() || teaser.is_empty() {
         bail!("Category slug, name and teaser are required.");
+    }
+    if !is_valid_category_slug(slug) {
+        bail!(
+            "Category slug must be lowercase ASCII letters, numbers, and hyphens, up to 64 characters, and cannot be 'all'."
+        );
     }
 
     let exists = sqlx::query_scalar::<_, bool>(
@@ -113,7 +183,13 @@ pub async fn create_category(pool: &PgPool, input: &CreateCategoryInput) -> Resu
     .bind(next_sort_order)
     .fetch_one(pool)
     .await
-    .map_err(Into::into)
+    .map_err(|err| {
+        if sqlx_error_code(&err).as_deref() == Some("23505") {
+            anyhow!("A category with that slug already exists.")
+        } else {
+            err.into()
+        }
+    })
 }
 
 pub async fn update_category(
@@ -173,7 +249,14 @@ pub async fn delete_category(pool: &PgPool, slug: &str) -> Result<()> {
     )
     .bind(slug)
     .execute(pool)
-    .await?;
+    .await
+    .map_err(|err| {
+        if sqlx_error_code(&err).as_deref() == Some("23503") {
+            anyhow!("Reassign products or references out of this category first.")
+        } else {
+            anyhow::Error::from(err)
+        }
+    })?;
 
     if result.rows_affected() == 0 {
         bail!("Category not found.");
@@ -189,17 +272,21 @@ pub async fn create_product(pool: &PgPool, input: &CreateProductInput) -> Result
     let description = input.description.trim();
     let tone = input.tone.trim();
 
-    if name.is_empty()
-        || category_slug.is_empty()
-        || badge.is_empty()
-        || description.is_empty()
-        || tone.is_empty()
-    {
-        bail!("Product name, category, badge, tone and description are required.");
+    if name.is_empty() || category_slug.is_empty() || tone.is_empty() {
+        bail!("Product name, category and tone are required.");
+    }
+    if category_slug.eq_ignore_ascii_case("all") {
+        bail!("Select a specific category before creating a product.");
     }
 
     if input.price_cents < 0 {
         bail!("Product price must be zero or greater.");
+    }
+    if input.stock_quantity < 0 {
+        bail!("Stock quantity cannot be negative.");
+    }
+    if input.low_stock_threshold < 0 {
+        bail!("Low stock threshold cannot be negative.");
     }
 
     let category_exists = sqlx::query_scalar::<_, bool>(
@@ -262,17 +349,21 @@ pub async fn update_product(
     let description = input.description.trim();
     let tone = input.tone.trim();
 
-    if name.is_empty()
-        || category_slug.is_empty()
-        || badge.is_empty()
-        || description.is_empty()
-        || tone.is_empty()
-    {
-        bail!("Product name, category, badge, tone and description are required.");
+    if name.is_empty() || category_slug.is_empty() || tone.is_empty() {
+        bail!("Product name, category and tone are required.");
+    }
+    if category_slug.eq_ignore_ascii_case("all") {
+        bail!("Select a specific category before updating a product.");
     }
 
     if input.price_cents < 0 {
         bail!("Product price must be zero or greater.");
+    }
+    if input.stock_quantity < 0 {
+        bail!("Stock quantity cannot be negative.");
+    }
+    if input.low_stock_threshold < 0 {
+        bail!("Low stock threshold cannot be negative.");
     }
 
     let category_exists = sqlx::query_scalar::<_, bool>(
@@ -310,10 +401,11 @@ pub async fn update_product(
         )
         SELECT updated.*, review_stats.avg_rating, COALESCE(review_stats.review_count, 0) AS review_count
         FROM updated
-        LEFT JOIN (
-            SELECT product_id, AVG(rating)::float8 AS avg_rating, COUNT(*)::bigint AS review_count
-            FROM product_reviews GROUP BY product_id
-        ) review_stats ON review_stats.product_id = updated.id
+        LEFT JOIN LATERAL (
+            SELECT AVG(rating)::float8 AS avg_rating, COUNT(*)::bigint AS review_count
+            FROM product_reviews
+            WHERE product_id = updated.id
+        ) review_stats ON TRUE
         "#,
     )
     .bind(name)
@@ -333,6 +425,23 @@ pub async fn update_product(
 }
 
 pub async fn delete_product(pool: &PgPool, product_id: i32) -> Result<()> {
+    let referenced_in_orders = sqlx::query_scalar::<_, bool>(
+        r#"
+        SELECT EXISTS (
+            SELECT 1
+            FROM order_items
+            WHERE product_id = $1
+        )
+        "#,
+    )
+    .bind(product_id)
+    .fetch_one(pool)
+    .await?;
+
+    if referenced_in_orders {
+        bail!("Products referenced by existing orders cannot be deleted.");
+    }
+
     let result = sqlx::query(
         r#"
         DELETE FROM products
@@ -341,7 +450,14 @@ pub async fn delete_product(pool: &PgPool, product_id: i32) -> Result<()> {
     )
     .bind(product_id)
     .execute(pool)
-    .await?;
+    .await
+    .map_err(|err| {
+        if sqlx_error_code(&err).as_deref() == Some("23503") {
+            anyhow!("Products referenced by existing records cannot be deleted.")
+        } else {
+            anyhow::Error::from(err)
+        }
+    })?;
 
     if result.rows_affected() == 0 {
         bail!("Product not found.");
@@ -373,10 +489,11 @@ pub async fn update_product_stock(
         )
         SELECT updated.*, review_stats.avg_rating, COALESCE(review_stats.review_count, 0) AS review_count
         FROM updated
-        LEFT JOIN (
-            SELECT product_id, AVG(rating)::float8 AS avg_rating, COUNT(*)::bigint AS review_count
-            FROM product_reviews GROUP BY product_id
-        ) review_stats ON review_stats.product_id = updated.id
+        LEFT JOIN LATERAL (
+            SELECT AVG(rating)::float8 AS avg_rating, COUNT(*)::bigint AS review_count
+            FROM product_reviews
+            WHERE product_id = updated.id
+        ) review_stats ON TRUE
         "#,
     )
     .bind(input.stock_quantity)

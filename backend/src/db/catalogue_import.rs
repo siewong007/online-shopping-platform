@@ -21,6 +21,7 @@ pub(crate) fn parse_csv_line(line: &str) -> Vec<String> {
     let mut fields = Vec::new();
     let mut current = String::new();
     let mut in_quotes = false;
+    let mut at_field_start = true;
     let mut chars = line.chars().peekable();
 
     while let Some(ch) = chars.next() {
@@ -28,14 +29,114 @@ pub(crate) fn parse_csv_line(line: &str) -> Vec<String> {
             '"' if in_quotes && chars.peek() == Some(&'"') => {
                 current.push('"');
                 chars.next();
+                at_field_start = false;
             }
-            '"' => in_quotes = !in_quotes,
-            ',' if !in_quotes => fields.push(std::mem::take(&mut current)),
-            _ => current.push(ch),
+            '"' if at_field_start && !in_quotes => {
+                in_quotes = true;
+                at_field_start = false;
+            }
+            '"' if in_quotes => {
+                in_quotes = false;
+            }
+            ',' if !in_quotes => {
+                fields.push(std::mem::take(&mut current));
+                at_field_start = true;
+            }
+            _ => {
+                current.push(ch);
+                at_field_start = false;
+            }
         }
     }
     fields.push(current);
     fields
+}
+
+/// Splits CSV text into logical records while honoring quoted newlines and tracking
+/// the 1-based physical line number where each non-empty record started.
+pub(crate) fn split_csv_records(body: &str) -> Result<Vec<(usize, String)>> {
+    let body = body.trim_start_matches('\u{feff}');
+    let mut records = Vec::new();
+    let mut current = String::new();
+    let mut record_start_line = 1usize;
+    let mut physical_line = 1usize;
+    let mut in_quotes = false;
+    let mut at_field_start = true;
+    let mut chars = body.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if current.is_empty() && ch != '\n' && ch != '\r' {
+            record_start_line = physical_line;
+        }
+        match ch {
+            '"' if in_quotes && chars.peek() == Some(&'"') => {
+                current.push('"');
+                current.push(chars.next().unwrap_or('"'));
+                at_field_start = false;
+            }
+            '"' if at_field_start && !in_quotes => {
+                in_quotes = true;
+                at_field_start = false;
+                current.push('"');
+            }
+            '"' if in_quotes => {
+                in_quotes = false;
+                current.push('"');
+            }
+            ',' if !in_quotes => {
+                current.push(',');
+                at_field_start = true;
+            }
+            '\r' if !in_quotes => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                if !current.trim().is_empty() {
+                    records.push((record_start_line, std::mem::take(&mut current)));
+                } else {
+                    current.clear();
+                }
+                at_field_start = true;
+                physical_line += 1;
+            }
+            '\n' if !in_quotes => {
+                if !current.trim().is_empty() {
+                    records.push((record_start_line, std::mem::take(&mut current)));
+                } else {
+                    current.clear();
+                }
+                at_field_start = true;
+                physical_line += 1;
+            }
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                current.push('\n');
+                at_field_start = false;
+                physical_line += 1;
+            }
+            '\n' => {
+                current.push('\n');
+                at_field_start = false;
+                physical_line += 1;
+            }
+            _ => {
+                current.push(ch);
+                at_field_start = false;
+            }
+        }
+    }
+
+    if in_quotes {
+        bail!("Unclosed quoted field in CSV starting near line {record_start_line}.");
+    }
+
+    if !current.trim().is_empty() {
+        records.push((record_start_line, current));
+    }
+
+    Ok(records)
 }
 
 fn slugify(value: &str) -> String {
@@ -53,26 +154,105 @@ fn slugify(value: &str) -> String {
     slug.trim_matches('-').to_string()
 }
 
+fn resolve_category_slug_and_name(raw_category: &str) -> (String, String) {
+    let trimmed = raw_category.trim();
+    let slug = slugify(trimmed);
+    if slug == "all" {
+        return ("uncategorized".to_string(), "Uncategorized".to_string());
+    }
+    (slug, trimmed.to_string())
+}
+
+fn strip_numeric_grouping(raw: &str) -> String {
+    raw.trim().replace(',', "")
+}
+
 fn price_to_cents(raw: &str) -> Result<i32> {
-    let cleaned: String = raw
-        .chars()
-        .filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
-        .collect();
-    let value: f64 = cleaned
-        .parse()
-        .map_err(|_| anyhow!("price '{raw}' is not a number"))?;
-    if value < 0.0 {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("price is empty");
+    }
+    let without_currency = trimmed
+        .strip_prefix("MYR")
+        .or_else(|| trimmed.strip_prefix("myr"))
+        .or_else(|| trimmed.strip_prefix("RM"))
+        .or_else(|| trimmed.strip_prefix("rm"))
+        .unwrap_or(trimmed)
+        .trim();
+    let normalized = strip_numeric_grouping(without_currency);
+    if normalized.is_empty() {
+        bail!("price '{raw}' is empty");
+    }
+    if normalized.starts_with('-') {
         bail!("price '{raw}' is negative");
     }
-    Ok((value * 100.0).round() as i32)
+    let unsigned = normalized.strip_prefix('+').unwrap_or(&normalized);
+    let mut parts = unsigned.split('.');
+    let whole_str = parts.next().unwrap_or("");
+    let frac_str = parts.next();
+    if parts.next().is_some()
+        || (whole_str.is_empty() && frac_str.is_none_or(str::is_empty))
+        || !whole_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        bail!("price '{raw}' is not a valid amount");
+    }
+    let whole: i64 = if whole_str.is_empty() {
+        0
+    } else {
+        whole_str
+            .parse()
+            .map_err(|_| anyhow!("price '{raw}' is too large"))?
+    };
+    let frac_cents: i64 = match frac_str {
+        None | Some("") => 0,
+        Some(frac) => {
+            if !frac.bytes().all(|b| b.is_ascii_digit()) {
+                bail!("price '{raw}' is not a valid amount");
+            }
+            let d1 = frac
+                .as_bytes()
+                .first()
+                .map(|b| i64::from(b - b'0'))
+                .unwrap_or(0);
+            let d2 = frac
+                .as_bytes()
+                .get(1)
+                .map(|b| i64::from(b - b'0'))
+                .unwrap_or(0);
+            let round_up = frac.as_bytes().get(2).is_some_and(|b| *b >= b'5');
+            d1 * 10 + d2 + i64::from(round_up)
+        }
+    };
+    let total_cents = whole
+        .checked_mul(100)
+        .and_then(|value| value.checked_add(frac_cents))
+        .ok_or_else(|| anyhow!("price '{raw}' exceeds maximum supported amount"))?;
+    i32::try_from(total_cents)
+        .map_err(|_| anyhow!("price '{raw}' exceeds maximum supported amount"))
+}
+
+fn parse_stock_quantity(raw: &str) -> Result<i32> {
+    let normalized = strip_numeric_grouping(raw);
+    if normalized.is_empty() {
+        return Ok(0);
+    }
+    let value: f64 = normalized
+        .parse()
+        .map_err(|_| anyhow!("stock_qty '{raw}' is not a number"))?;
+    if !value.is_finite() || value < 0.0 || value > f64::from(i32::MAX) {
+        bail!("stock_qty '{raw}' is out of range");
+    }
+    Ok(value.round() as i32)
 }
 
 /// Parses the uploaded CSV, rejecting the whole file if the header is wrong. Bad individual
 /// rows are collected rather than aborting: a single malformed line in 7,000 should not
 /// cost the operator the entire import.
 pub fn parse_catalogue_csv(body: &str) -> Result<(Vec<CatalogueImportRow>, Vec<String>)> {
-    let mut lines = body.lines().filter(|l| !l.trim().is_empty());
-    let header_line = lines.next().ok_or_else(|| anyhow!("The file is empty."))?;
+    let mut records = split_csv_records(body)?.into_iter();
+    let (_, header_line) = records
+        .next()
+        .ok_or_else(|| anyhow!("The file is empty."))?;
     let headers: Vec<String> = parse_csv_line(header_line.trim_start_matches('\u{feff}'))
         .into_iter()
         .map(|h| h.trim().to_lowercase())
@@ -100,9 +280,8 @@ pub fn parse_catalogue_csv(body: &str) -> Result<(Vec<CatalogueImportRow>, Vec<S
     let mut rows = Vec::new();
     let mut problems = Vec::new();
 
-    for (offset, line) in lines.enumerate() {
-        let line_no = offset + 2; // header is line 1
-        let fields = parse_csv_line(line);
+    for (line_no, line) in records {
+        let fields = parse_csv_line(&line);
         let get = |i: usize| fields.get(i).map(|s| s.trim()).unwrap_or_default();
 
         let item_code = get(i_code).to_string();
@@ -124,13 +303,28 @@ pub fn parse_catalogue_csv(body: &str) -> Result<(Vec<CatalogueImportRow>, Vec<S
             }
         };
 
-        let stock_quantity = get(i_qty).parse::<f64>().unwrap_or(0.0).max(0.0) as i32;
+        let stock_quantity = match parse_stock_quantity(get(i_qty)) {
+            Ok(qty) => qty,
+            Err(error) => {
+                problems.push(format!("line {line_no}: {error}"));
+                continue;
+            }
+        };
+
+        let uom = {
+            let raw_uom = get(i_uom);
+            if raw_uom.is_empty() {
+                "UNIT".to_string()
+            } else {
+                raw_uom.to_string()
+            }
+        };
 
         rows.push(CatalogueImportRow {
             item_code,
             name,
             category,
-            uom: get(i_uom).to_string(),
+            uom,
             stock_quantity,
             price_cents,
         });
@@ -142,7 +336,11 @@ pub fn parse_catalogue_csv(body: &str) -> Result<(Vec<CatalogueImportRow>, Vec<S
 /// Upserts every row against (source_item_code, source_uom) so re-running the import
 /// refreshes prices and stock instead of duplicating the catalogue.
 pub async fn import_catalogue(pool: &PgPool, body: &str) -> Result<CatalogueImportReport> {
-    let (rows, mut problems) = parse_catalogue_csv(body)?;
+    let owned_body = body.to_string();
+    let (rows, mut problems) =
+        tokio::task::spawn_blocking(move || parse_catalogue_csv(&owned_body))
+            .await
+            .map_err(|error| anyhow!("Catalogue CSV parsing task failed: {error}"))??;
     if rows.is_empty() {
         bail!("No usable rows found in the file.");
     }
@@ -155,7 +353,10 @@ pub async fn import_catalogue(pool: &PgPool, body: &str) -> Result<CatalogueImpo
     // Categories first: products reference them by slug.
     let mut categories: BTreeMap<String, String> = BTreeMap::new();
     for row in &rows {
-        categories.insert(slugify(&row.category), row.category.clone());
+        let (slug, name) = resolve_category_slug_and_name(&row.category);
+        if !slug.is_empty() {
+            categories.entry(slug).or_insert(name);
+        }
     }
 
     let existing_max: i32 =
@@ -192,7 +393,7 @@ pub async fn import_catalogue(pool: &PgPool, body: &str) -> Result<CatalogueImpo
     let mut updated = 0usize;
 
     for row in &rows {
-        let slug = slugify(&row.category);
+        let (slug, _) = resolve_category_slug_and_name(&row.category);
         if slug.is_empty() {
             problems.push(format!("{}: category could not be resolved", row.item_code));
             continue;

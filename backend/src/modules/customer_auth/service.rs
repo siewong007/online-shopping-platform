@@ -1,20 +1,30 @@
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex as StdMutex, OnceLock},
+};
+
 use anyhow::Result;
 use axum::{
     extract::{FromRequestParts, OptionalFromRequestParts},
     http::{HeaderMap, StatusCode, request::Parts},
 };
 use sqlx::PgPool;
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::{
     app_state::AppState,
     error::HttpError,
-    security::{generate_session_token, hash_password, verify_password_or_dummy},
+    security::{
+        generate_session_token, hash_password_async, is_valid_email, sha256_hex,
+        verify_password_or_dummy_async,
+    },
 };
 
 use super::{
     dto::{
-        CustomerAuthPayload, CustomerLoginInput, CustomerMePayload, CustomerRegisterInput,
-        CustomerSessionView,
+        CustomerAuthPayload, CustomerLoginInput, CustomerMePayload,
+        CustomerPasswordResetConfirmInput, CustomerPasswordResetRequestInput,
+        CustomerPasswordResetRequestPayload, CustomerRegisterInput, CustomerSessionView,
     },
     model::{CustomerAccount, CustomerIdentity},
     repository,
@@ -23,7 +33,22 @@ use super::{
 const MIN_PASSWORD_LENGTH: usize = 8;
 const MAX_PASSWORD_LENGTH: usize = 128;
 const MAX_DISPLAY_NAME_CHARS: usize = 80;
+const MAX_CUSTOMER_LOGIN_FAILURES_15_MINUTES: i64 = 10;
+const MAX_PASSWORD_RESET_REQUESTS_15_MINUTES: i64 = 3;
 const INVALID_CREDENTIALS: &str = "Invalid email or password.";
+
+fn customer_email_lock(email_key: &str) -> Arc<AsyncMutex<()>> {
+    static LOCKS: OnceLock<StdMutex<HashMap<String, Arc<AsyncMutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
+    let mut guard = map.lock().expect("customer email lock map");
+    if guard.len() > 2048 {
+        guard.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
+    guard
+        .entry(email_key.to_string())
+        .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+        .clone()
+}
 
 /// Matches both the pre-check in `db::create_customer_account` (bails with this exact
 /// message) and the unique-index violation that check races against, so a concurrent
@@ -37,18 +62,6 @@ fn is_duplicate_email_error(error: &anyhow::Error) -> bool {
         .downcast_ref::<sqlx::Error>()
         .and_then(|error| error.as_database_error())
         .is_some_and(|error| error.is_unique_violation())
-}
-
-fn is_valid_email(email: &str) -> bool {
-    match email.split_once('@') {
-        Some((local, domain)) => {
-            !local.is_empty()
-                && domain.contains('.')
-                && !domain.starts_with('.')
-                && !domain.ends_with('.')
-        }
-        None => false,
-    }
 }
 
 pub async fn register(
@@ -80,6 +93,13 @@ pub async fn register(
         ));
     }
 
+    if input.password.trim().is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Password cannot be blank.".to_string(),
+        ));
+    }
+
     if input.password.len() < MIN_PASSWORD_LENGTH {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -94,7 +114,9 @@ pub async fn register(
         ));
     }
 
-    let password_hash = hash_password(&input.password).map_err(map_customer_error)?;
+    let password_hash = hash_password_async(input.password.clone())
+        .await
+        .map_err(map_customer_error)?;
 
     let account = repository::create_customer_account(pool, email, &password_hash, display_name)
         .await
@@ -105,10 +127,6 @@ pub async fn register(
                 map_customer_error(error)
             }
         })?;
-
-    repository::link_portal_profile_to_account(pool, account.id, &account.email)
-        .await
-        .map_err(map_customer_error)?;
 
     let token = generate_session_token();
     repository::insert_customer_session(pool, account.id, &token, user_agent)
@@ -124,6 +142,29 @@ pub async fn login(
     user_agent: Option<&str>,
 ) -> Result<CustomerAuthPayload, HttpError> {
     let email = input.email.trim();
+    if email.is_empty()
+        || email.len() > 254
+        || input.password.is_empty()
+        || input.password.len() > MAX_PASSWORD_LENGTH
+    {
+        return Err((StatusCode::UNAUTHORIZED, INVALID_CREDENTIALS.to_string()));
+    }
+
+    let lower_email = email.to_lowercase();
+    let lock_key = sha256_hex(format!("login:{lower_email}").as_bytes());
+    let lock = customer_email_lock(&lock_key);
+    let _guard = lock.lock().await;
+
+    let throttle_bucket = format!("login:{lower_email}");
+    let failures = repository::count_recent_customer_auth_throttles(pool, &throttle_bucket, 15)
+        .await
+        .map_err(map_customer_error)?;
+    if failures >= MAX_CUSTOMER_LOGIN_FAILURES_15_MINUTES {
+        return Err((
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many failed sign-in attempts. Try again later.".to_string(),
+        ));
+    }
 
     let credentials = repository::fetch_customer_account_by_email(pool, email)
         .await
@@ -131,8 +172,12 @@ pub async fn login(
 
     let password_hash = credentials
         .as_ref()
-        .map(|creds| creds.password_hash.as_str());
-    if !verify_password_or_dummy(&input.password, password_hash) {
+        .map(|creds| creds.password_hash.clone());
+    let password_matches = verify_password_or_dummy_async(input.password.clone(), password_hash)
+        .await
+        .map_err(map_customer_error)?;
+    if !password_matches {
+        let _ = repository::record_customer_auth_throttle(pool, &throttle_bucket).await;
         return Err((StatusCode::UNAUTHORIZED, INVALID_CREDENTIALS.to_string()));
     }
 
@@ -140,9 +185,10 @@ pub async fn login(
         return Err((StatusCode::UNAUTHORIZED, INVALID_CREDENTIALS.to_string()));
     };
 
-    repository::link_portal_profile_to_account(pool, credentials.id, &credentials.email)
-        .await
-        .map_err(map_customer_error)?;
+    let _ = repository::clear_customer_auth_throttles(pool, &throttle_bucket).await;
+    if let Err(error) = repository::delete_expired_customer_sessions_and_resets(pool).await {
+        tracing::warn!("failed to prune expired customer sessions: {error:?}");
+    }
 
     let token = generate_session_token();
     repository::insert_customer_session(pool, credentials.id, &token, user_agent)
@@ -240,8 +286,145 @@ pub async fn logout_other_sessions(
     .map_err(map_customer_error)
 }
 
+pub async fn request_password_reset(
+    state: &AppState,
+    input: &CustomerPasswordResetRequestInput,
+) -> Result<CustomerPasswordResetRequestPayload, HttpError> {
+    let email = input.email.trim();
+    if !is_valid_email(email) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Enter a valid email address.".to_string(),
+        ));
+    }
+
+    let reset_bucket = format!("reset:{}", email.to_lowercase());
+    let lock = customer_email_lock(&reset_bucket);
+    let _guard = lock.lock().await;
+
+    let recent_requests =
+        repository::count_recent_customer_auth_throttles(&state.pool, &reset_bucket, 15)
+            .await
+            .map_err(map_customer_error)?;
+    if recent_requests >= MAX_PASSWORD_RESET_REQUESTS_15_MINUTES {
+        return Ok(CustomerPasswordResetRequestPayload { accepted: true });
+    }
+    repository::record_customer_auth_throttle(&state.pool, &reset_bucket)
+        .await
+        .map_err(map_customer_error)?;
+
+    if let Some(account) = repository::fetch_customer_account_by_email(&state.pool, email)
+        .await
+        .map_err(map_customer_error)?
+    {
+        let raw_token = generate_session_token();
+        let token_hash = sha256_hex(raw_token.as_bytes());
+        repository::create_password_reset_token(&state.pool, account.id, &token_hash)
+            .await
+            .map_err(map_customer_error)?;
+        let origin = state.frontend_origin.trim_end_matches('/');
+        let reset_url = format!("{origin}/shop?reset_token={raw_token}");
+        state
+            .emailer
+            .enqueue_password_reset(
+                &state.pool,
+                &account.email,
+                &account.display_name,
+                &reset_url,
+            )
+            .await;
+    }
+
+    Ok(CustomerPasswordResetRequestPayload { accepted: true })
+}
+
+pub async fn confirm_password_reset(
+    pool: &PgPool,
+    input: &CustomerPasswordResetConfirmInput,
+    user_agent: Option<&str>,
+) -> Result<CustomerAuthPayload, HttpError> {
+    let raw_token = input.token.trim();
+    if raw_token.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "This password reset link is invalid or has expired.".to_string(),
+        ));
+    }
+
+    if input.new_password.trim().is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Password cannot be blank.".to_string(),
+        ));
+    }
+
+    if input.new_password.len() < MIN_PASSWORD_LENGTH {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("Password must be at least {MIN_PASSWORD_LENGTH} characters."),
+        ));
+    }
+
+    if input.new_password.len() > MAX_PASSWORD_LENGTH {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("Password must be at most {MAX_PASSWORD_LENGTH} characters."),
+        ));
+    }
+
+    let token_hash = sha256_hex(raw_token.as_bytes());
+    if !repository::has_live_password_reset_token(pool, &token_hash)
+        .await
+        .map_err(map_customer_error)?
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "This password reset link is invalid or has expired.".to_string(),
+        ));
+    }
+
+    let password_hash = hash_password_async(input.new_password.clone())
+        .await
+        .map_err(map_customer_error)?;
+
+    let Some(account) = repository::consume_password_reset_token_and_update_password(
+        pool,
+        &token_hash,
+        &password_hash,
+    )
+    .await
+    .map_err(map_customer_error)?
+    else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "This password reset link is invalid or has expired.".to_string(),
+        ));
+    };
+
+    let _ = repository::clear_customer_auth_throttles(
+        pool,
+        &format!("login:{}", account.email.to_lowercase()),
+    )
+    .await;
+
+    // Email inbox ownership was proven by redeeming the reset token; link any matching unlinked portal profile.
+    repository::link_portal_profile_to_account(pool, account.id, &account.email)
+        .await
+        .map_err(map_customer_error)?;
+
+    let session_token = generate_session_token();
+    repository::insert_customer_session(pool, account.id, &session_token, user_agent)
+        .await
+        .map_err(map_customer_error)?;
+
+    Ok(CustomerAuthPayload {
+        token: session_token,
+        account,
+    })
+}
+
 pub async fn authenticate_token(pool: &PgPool, token: &str) -> Result<CustomerIdentity, HttpError> {
-    let identity = repository::authenticate_customer_session(pool, token)
+    let (identity, needs_touch) = repository::authenticate_customer_session(pool, token)
         .await
         .map_err(map_customer_error)?
         .ok_or_else(|| {
@@ -251,9 +434,11 @@ pub async fn authenticate_token(pool: &PgPool, token: &str) -> Result<CustomerId
             )
         })?;
 
-    repository::touch_customer_session(pool, identity.session_id)
-        .await
-        .map_err(map_customer_error)?;
+    if needs_touch {
+        repository::touch_customer_session(pool, identity.session_id)
+            .await
+            .map_err(map_customer_error)?;
+    }
 
     Ok(identity)
 }
@@ -296,13 +481,21 @@ impl OptionalFromRequestParts<AppState> for CustomerIdentity {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Option<Self>, Self::Rejection> {
-        let Ok(token) = bearer_token_from_headers(&parts.headers) else {
+        let Some(header) = parts
+            .headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+        else {
+            return Ok(None);
+        };
+        let Some(token) = header.strip_prefix("Bearer ") else {
             return Ok(None);
         };
 
         match authenticate_token(&state.pool, token).await {
             Ok(identity) => Ok(Some(identity)),
-            Err(_) => Ok(None),
+            Err((StatusCode::UNAUTHORIZED, _)) => Ok(None),
+            Err(error) => Err(error),
         }
     }
 }

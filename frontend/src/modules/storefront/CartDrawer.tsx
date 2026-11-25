@@ -5,6 +5,8 @@ import { quoteCheckout } from "../orders/api/orderApi";
 import type { CheckoutQuote } from "../orders/types";
 import { rememberPendingPayment } from "../payments/paymentReturn";
 import { TurnstileSlot, useTurnstile } from "../../shared/components/TurnstileSlot";
+import { acquireModalInert } from "../../shared/components/modalInert";
+import { ApiError } from "../../shared/api/http";
 import { currencyFromCents } from "../../shared/formatters";
 import { normalizeError } from "../../shared/notifications";
 import type {
@@ -132,6 +134,7 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
 type CartDrawerProps = {
   cart: CartItem[];
   customerAccountEmail: string;
+  customerAuthVersion?: number;
   open: boolean;
   onAddToCart?: (product: Product) => void;
   onCheckout: (input: CreateOrderInput, turnstileToken: string | null) => Promise<PaymentCheckout>;
@@ -152,6 +155,7 @@ type CartDrawerProps = {
 export function CartDrawer({
   cart,
   customerAccountEmail,
+  customerAuthVersion = 0,
   open,
   onAddToCart,
   onCheckout,
@@ -171,7 +175,14 @@ export function CartDrawer({
   const { t } = useI18n();
   const checkoutFormId = useId();
   const [stage, setStage] = useState<"cart" | "checkout">("cart");
-  const [form, setForm] = useState<CheckoutDraftForm>(readCheckoutDraft);
+  const [form, setForm] = useState<CheckoutDraftForm>(() => {
+    const draft = readCheckoutDraft();
+    const fallbackEmail = customerAccountEmail.trim();
+    if (!draft.customer_email.trim() && fallbackEmail) {
+      return { ...draft, customer_email: fallbackEmail };
+    }
+    return draft;
+  });
   const [voucherDraft, setVoucherDraft] = useState(voucherCode);
   const hasPublicOffers = Boolean(
     publicOffers && (publicOffers.promotions.length > 0 || publicOffers.vouchers.length > 0)
@@ -183,14 +194,18 @@ export function CartDrawer({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [redirectingToPayment, setRedirectingToPayment] = useState(false);
+  const [completedOrder, setCompletedOrder] = useState<{ id: number; total_cents: number } | null>(
+    null
+  );
   const [quote, setQuote] = useState<CheckoutQuote | null>(null);
   const [quoteFeedback, setQuoteFeedback] = useState<string | null>(null);
-  const [isQuoting, setIsQuoting] = useState(false);
+  const [isQuoting, setIsQuoting] = useState(() => open && cart.length > 0);
   const [quoteRetryNonce, setQuoteRetryNonce] = useState(0);
   const drawerRef = useRef<HTMLElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const openerRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
+  const submittingRef = useRef(false);
   const [didAutoExpandOffers, setDidAutoExpandOffers] = useState(hasPublicOffers);
   const turnstile = useTurnstile();
 
@@ -233,6 +248,16 @@ export function CartDrawer({
     }
   }
 
+  const clearCompletedBannerKey =
+    open && cart.length > 0 ? "active-cart" : !open ? "closed" : "done";
+  const [prevCompletedBannerKey, setPrevCompletedBannerKey] = useState(clearCompletedBannerKey);
+  if (prevCompletedBannerKey !== clearCompletedBannerKey) {
+    setPrevCompletedBannerKey(clearCompletedBannerKey);
+    if (clearCompletedBannerKey === "active-cart" || clearCompletedBannerKey === "closed") {
+      setCompletedOrder(null);
+    }
+  }
+
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
@@ -253,21 +278,7 @@ export function CartDrawer({
     document.body.style.overflow = "hidden";
 
     const drawer = drawerRef.current;
-    const shell = drawer?.closest(".storefront-shell");
-    const inertSiblings: HTMLElement[] = [];
-
-    if (shell && drawer) {
-      for (const child of Array.from(shell.children)) {
-        if (
-          child instanceof HTMLElement &&
-          !child.contains(drawer) &&
-          !child.hasAttribute("inert")
-        ) {
-          child.setAttribute("inert", "");
-          inertSiblings.push(child);
-        }
-      }
-    }
+    const releaseInert = acquireModalInert(drawer?.parentElement ?? drawer);
 
     if (drawer) {
       (getFocusableElements(drawer)[0] ?? drawer).focus();
@@ -311,9 +322,7 @@ export function CartDrawer({
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
       document.body.style.overflow = previousOverflow;
-      for (const sibling of inertSiblings) {
-        sibling.removeAttribute("inert");
-      }
+      releaseInert();
       const previousFocus = openerRef.current;
       openerRef.current = null;
       if (previousFocus?.isConnected) {
@@ -421,15 +430,30 @@ export function CartDrawer({
           }
         })
         .catch((error) => {
-          if (!cancelled) {
-            setQuote(null);
-            setQuoteFeedback(
-              normalizeError(error, {
-                operation: "calculate checkout total",
-                scope: "checkout"
-              }).userMessage
-            );
+          if (cancelled) return;
+          const errorDetail =
+            error instanceof ApiError
+              ? `${error.technicalMessage ?? ""} ${error.message}`
+              : error instanceof Error
+                ? error.message
+                : "";
+          if (
+            canQuoteDelivery &&
+            form.shipping_service_code &&
+            error instanceof ApiError &&
+            error.status === 400 &&
+            /shipping|delivery.*service|service.*code/i.test(errorDetail)
+          ) {
+            setForm((current) => ({ ...current, shipping_service_code: "" }));
+            return;
           }
+          setQuote(null);
+          setQuoteFeedback(
+            normalizeError(error, {
+              operation: "calculate checkout total",
+              scope: "checkout"
+            }).userMessage
+          );
         })
         .finally(() => {
           if (!cancelled) {
@@ -445,6 +469,7 @@ export function CartDrawer({
   }, [
     canQuoteDelivery,
     cart,
+    customerAuthVersion,
     open,
     quoteRetryNonce,
     selectedPromotionId,
@@ -492,20 +517,28 @@ export function CartDrawer({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setFeedback(null);
     setIsSubmitting(true);
 
     if (!PURCHASE_ENABLED) {
+      submittingRef.current = false;
       setIsSubmitting(false);
       return;
     }
 
     if (!CARD_PAY_ENABLED) {
       window.open(
-        pickupWhatsAppHref(cart, form.customer_name, form.customer_phone, form.customer_email),
+        pickupWhatsAppHref(cart, form.customer_name, form.customer_phone, form.customer_email, {
+          quote,
+          fulfillmentMethod: DELIVERY_CHECKOUT_ENABLED ? form.fulfillment_method : "pickup",
+          shippingAddress: form.shipping_address
+        }),
         "_blank",
         "noopener"
       );
+      submittingRef.current = false;
       setIsSubmitting(false);
       return;
     }
@@ -525,13 +558,16 @@ export function CartDrawer({
         },
         turnstile.token
       );
-      try {
-        rememberPendingPayment(window.sessionStorage, {
-          orderId: checkout.order.id,
-          provider: checkout.provider
-        });
-      } catch {
-        // The hosted checkout still works when session storage is unavailable.
+      const redirectUrl = checkout.payment_url.trim();
+      if (redirectUrl) {
+        try {
+          rememberPendingPayment(window.sessionStorage, {
+            orderId: checkout.order.id,
+            provider: checkout.provider
+          });
+        } catch {
+          // The hosted checkout still works when session storage is unavailable.
+        }
       }
       setStage("cart");
       clearCheckoutDraft();
@@ -542,12 +578,20 @@ export function CartDrawer({
       setVoucherDraft("");
       setFeedback(null);
       onCompleted();
-      setRedirectingToPayment(true);
-      window.location.assign(checkout.payment_url);
+      if (redirectUrl) {
+        setRedirectingToPayment(true);
+        window.location.assign(redirectUrl);
+      } else {
+        setCompletedOrder({
+          id: checkout.order.id,
+          total_cents: checkout.order.total_cents ?? 0
+        });
+      }
     } catch (error) {
       turnstile.reset();
       setFeedback(normalizeError(error, { operation: "checkout", scope: "checkout" }).userMessage);
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -734,6 +778,17 @@ export function CartDrawer({
             <div className="cart-confirmation" role="status">
               <p className="cart-confirm-badge">{t("shop.cartd.redirectingTitle")}</p>
               <p>{t("shop.cartd.redirectingBody")}</p>
+            </div>
+          ) : completedOrder ? (
+            <div className="cart-confirmation" role="status">
+              <p className="cart-confirm-badge">Order #{completedOrder.id} confirmed</p>
+              <p>
+                Your order #{completedOrder.id} ({currencyFromCents(completedOrder.total_cents)})
+                has been confirmed with no additional payment required.
+              </p>
+              <button className="solid-button" onClick={close} type="button">
+                {t("shop.cartd.browseProducts")}
+              </button>
             </div>
           ) : cart.length === 0 ? (
             <>
@@ -1226,7 +1281,7 @@ export function CartDrawer({
                   className="solid-button"
                   disabled={
                     isSubmitting ||
-                    (CARD_PAY_ENABLED && isQuoting) ||
+                    (CARD_PAY_ENABLED && (isQuoting || !quote || Boolean(quoteFeedback))) ||
                     (CARD_PAY_ENABLED &&
                       isDelivery &&
                       (!addressReady || !form.shipping_service_code)) ||

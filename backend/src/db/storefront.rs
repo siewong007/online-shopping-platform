@@ -16,6 +16,10 @@ fn push_product_filters<'a>(
     query: &'a StorefrontQuery,
     include_category: bool,
 ) {
+    if query.in_stock_only.unwrap_or(true) {
+        builder.push(" AND stock_quantity > 0");
+    }
+
     if query.on_sale_only.unwrap_or(false) {
         builder.push(" AND badge ILIKE '%sale%'");
     }
@@ -40,15 +44,32 @@ fn push_product_filters<'a>(
         builder.push(" ESCAPE '\\')");
     }
 
-    if include_category
-        && let Some(category) = query
+    if include_category {
+        let categories_list: Vec<String> = query
+            .categories
+            .as_deref()
+            .map(|raw| {
+                raw.split(',')
+                    .map(str::trim)
+                    .filter(|slug| !slug.is_empty() && *slug != "all")
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if !categories_list.is_empty() {
+            builder.push(" AND category_slug = ANY(");
+            builder.push_bind(categories_list);
+            builder.push(")");
+        } else if let Some(category) = query
             .category
             .as_deref()
             .map(str::trim)
             .filter(|category| !category.is_empty() && *category != "all")
-    {
-        builder.push(" AND category_slug = ");
-        builder.push_bind(category.to_string());
+        {
+            builder.push(" AND category_slug = ");
+            builder.push_bind(category.to_string());
+        }
     }
 
     if let Some(min_price_cents) = query.min_price_cents {
@@ -62,24 +83,46 @@ fn push_product_filters<'a>(
     }
 }
 
+fn has_category_filter(query: &StorefrontQuery) -> bool {
+    let has_categories = query.categories.as_deref().is_some_and(|raw| {
+        raw.split(',')
+            .map(str::trim)
+            .any(|slug| !slug.is_empty() && slug != "all")
+    });
+    if has_categories {
+        return true;
+    }
+
+    query
+        .category
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|category| !category.is_empty() && category != "all")
+}
+
 pub async fn fetch_storefront(pool: &PgPool, query: &StorefrontQuery) -> Result<StorefrontPayload> {
-    let categories = sqlx::query_as::<_, Category>(
-        r#"
-        SELECT slug, name, teaser
-        FROM categories
-        WHERE slug = 'all'
-           OR EXISTS (
-               SELECT 1
-               FROM products
-               WHERE products.category_slug = categories.slug
-                 AND products.featured = TRUE
-                 AND products.stock_quantity > 0
-           )
-        ORDER BY sort_order, name, slug
-        "#,
-    )
-    .fetch_all(pool)
-    .await?;
+    let in_stock_only = query.in_stock_only.unwrap_or(true);
+    let categories_fut = async {
+        sqlx::query_as::<_, Category>(
+            r#"
+            SELECT slug, name, teaser
+            FROM categories
+            WHERE slug = 'all'
+               OR EXISTS (
+                   SELECT 1
+                   FROM products
+                   WHERE products.category_slug = categories.slug
+                     AND products.featured = TRUE
+                     AND ($1 = FALSE OR products.stock_quantity > 0)
+               )
+            ORDER BY sort_order, name, slug
+            "#,
+        )
+        .bind(in_stock_only)
+        .fetch_all(pool)
+        .await
+        .map_err(anyhow::Error::from)
+    };
 
     // The catalogue is large enough that returning every match would ship megabytes of JSON
     // on each keystroke-debounced refetch, and render thousands of cards. Page it, and report
@@ -89,89 +132,159 @@ pub async fn fetch_storefront(pool: &PgPool, query: &StorefrontQuery) -> Result<
         .unwrap_or(DEFAULT_PAGE_SIZE)
         .clamp(1, MAX_PAGE_SIZE);
     let offset = query.offset.unwrap_or(0).max(0);
+    let category_filtered = has_category_filter(query);
 
-    let mut count_builder = sqlx::QueryBuilder::new(
-        "SELECT COUNT(*) FROM products WHERE featured = true AND stock_quantity > 0",
-    );
-    push_product_filters(&mut count_builder, query, true);
-    let total_products: i64 = count_builder.build_query_scalar().fetch_one(pool).await?;
+    let total_products_fut = async {
+        if !category_filtered {
+            return Ok::<Option<i64>, anyhow::Error>(None);
+        }
+        let mut count_builder =
+            sqlx::QueryBuilder::new("SELECT COUNT(*) FROM products WHERE featured = true");
+        push_product_filters(&mut count_builder, query, true);
+        let count: i64 = count_builder.build_query_scalar().fetch_one(pool).await?;
+        Ok(Some(count))
+    };
 
     // Department facet: how many products each department holds under every filter except
     // the department itself, so a shopper can see where else their search has results.
-    let mut facet_builder = sqlx::QueryBuilder::new(
-        "SELECT category_slug, COUNT(*)::bigint FROM products WHERE featured = true AND stock_quantity > 0",
-    );
-    push_product_filters(&mut facet_builder, query, false);
-    facet_builder.push(" GROUP BY category_slug");
-    let category_counts = facet_builder
-        .build_query_as::<CategoryCount>()
+    let category_counts_fut = async {
+        let mut facet_builder = sqlx::QueryBuilder::new(
+            "SELECT category_slug, COUNT(*)::bigint FROM products WHERE featured = true",
+        );
+        push_product_filters(&mut facet_builder, query, false);
+        facet_builder.push(" GROUP BY category_slug");
+        facet_builder
+            .build_query_as::<CategoryCount>()
+            .fetch_all(pool)
+            .await
+            .map_err(anyhow::Error::from)
+    };
+
+    let products_fut = async {
+        // Paginate matching products first so review statistics are only aggregated for the <=120
+        // rows on the requested page rather than the entire `product_reviews` table.
+        let mut builder = sqlx::QueryBuilder::new(
+            "WITH paged AS ( \
+                SELECT id, name, category_slug, price_cents, badge, description, tone, \
+                       featured, stock_quantity, low_stock_threshold, image_url, sort_order \
+                FROM products \
+                WHERE featured = true",
+        );
+
+        push_product_filters(&mut builder, query, true);
+
+        // Every branch ends with products.id. Imported products all share sort_order = 0, and
+        // prices and names repeat freely, so without a unique tiebreaker LIMIT/OFFSET ordering
+        // is undefined: page 2 can repeat rows from page 1 and other rows never appear at all.
+        let (inner_order, outer_order) = match query.sort.as_deref() {
+            Some("price_asc") => (
+                " ORDER BY price_cents ASC, id ASC",
+                " ORDER BY paged.price_cents ASC, paged.id ASC",
+            ),
+            Some("price_desc") => (
+                " ORDER BY price_cents DESC, id ASC",
+                " ORDER BY paged.price_cents DESC, paged.id ASC",
+            ),
+            Some("name") => (
+                " ORDER BY name ASC, id ASC",
+                " ORDER BY paged.name ASC, paged.id ASC",
+            ),
+            _ => (
+                " ORDER BY sort_order, id ASC",
+                " ORDER BY paged.sort_order, paged.id ASC",
+            ),
+        };
+        builder.push(inner_order);
+
+        builder.push(" LIMIT ");
+        builder.push_bind(limit);
+        builder.push(" OFFSET ");
+        builder.push_bind(offset);
+        builder.push(
+            ") \
+             SELECT paged.id, paged.name, paged.category_slug, paged.price_cents, paged.badge, \
+                    paged.description, paged.tone, paged.featured, paged.stock_quantity, \
+                    paged.low_stock_threshold, paged.image_url, \
+                    review_stats.avg_rating, COALESCE(review_stats.review_count, 0) AS review_count \
+             FROM paged \
+             LEFT JOIN LATERAL ( \
+                 SELECT AVG(rating)::float8 AS avg_rating, COUNT(*)::bigint AS review_count \
+                 FROM product_reviews \
+                 WHERE product_id = paged.id \
+             ) review_stats ON TRUE",
+        );
+        builder.push(outer_order);
+
+        builder
+            .build_query_as::<Product>()
+            .fetch_all(pool)
+            .await
+            .map_err(anyhow::Error::from)
+    };
+
+    let promotions_fut = async {
+        sqlx::query_as::<_, Promotion>(
+            r#"
+            SELECT label, title, description
+            FROM promotions
+            WHERE is_active = TRUE
+              AND (starts_at IS NULL OR starts_at <= now())
+              AND (ends_at IS NULL OR ends_at >= now())
+              AND (max_redemptions IS NULL OR redemption_count < max_redemptions)
+            ORDER BY sort_order
+            "#,
+        )
         .fetch_all(pool)
-        .await?;
+        .await
+        .map_err(anyhow::Error::from)
+    };
 
-    let mut builder = sqlx::QueryBuilder::new(
-        "SELECT products.id, products.name, products.category_slug, products.price_cents, products.badge, \
-         products.description, products.tone, products.featured, products.stock_quantity, products.low_stock_threshold, \
-         products.image_url, review_stats.avg_rating, COALESCE(review_stats.review_count, 0) AS review_count \
-         FROM products \
-         LEFT JOIN ( \
-             SELECT product_id, AVG(rating)::float8 AS avg_rating, COUNT(*)::bigint AS review_count \
-             FROM product_reviews GROUP BY product_id \
-         ) review_stats ON review_stats.product_id = products.id \
-         WHERE featured = true AND stock_quantity > 0",
-    );
+    let services_fut = async {
+        sqlx::query_as::<_, ServiceItem>(
+            r#"
+            SELECT name, description
+            FROM services
+            ORDER BY sort_order
+            "#,
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(anyhow::Error::from)
+    };
 
-    push_product_filters(&mut builder, query, true);
+    let pro_stats_fut = async {
+        sqlx::query_as::<_, ProStat>(
+            r#"
+            SELECT label, value
+            FROM pro_stats
+            ORDER BY sort_order
+            "#,
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(anyhow::Error::from)
+    };
 
-    // Every branch ends with products.id. Imported products all share sort_order = 0, and
-    // prices and names repeat freely, so without a unique tiebreaker LIMIT/OFFSET ordering
-    // is undefined: page 2 can repeat rows from page 1 and other rows never appear at all.
-    builder.push(match query.sort.as_deref() {
-        Some("price_asc") => " ORDER BY price_cents ASC, products.id ASC",
-        Some("price_desc") => " ORDER BY price_cents DESC, products.id ASC",
-        Some("name") => " ORDER BY name ASC, products.id ASC",
-        _ => " ORDER BY sort_order, products.id ASC",
-    });
+    let (
+        categories,
+        total_products_opt,
+        category_counts,
+        products,
+        promotions,
+        services,
+        pro_stats,
+    ) = tokio::try_join!(
+        categories_fut,
+        total_products_fut,
+        category_counts_fut,
+        products_fut,
+        promotions_fut,
+        services_fut,
+        pro_stats_fut,
+    )?;
 
-    builder.push(" LIMIT ");
-    builder.push_bind(limit);
-    builder.push(" OFFSET ");
-    builder.push_bind(offset);
-
-    let products = builder.build_query_as::<Product>().fetch_all(pool).await?;
-
-    let promotions = sqlx::query_as::<_, Promotion>(
-        r#"
-        SELECT label, title, description
-        FROM promotions
-        WHERE is_active = TRUE
-          AND (starts_at IS NULL OR starts_at <= now())
-          AND (ends_at IS NULL OR ends_at >= now())
-          AND (max_redemptions IS NULL OR redemption_count < max_redemptions)
-        ORDER BY sort_order
-        "#,
-    )
-    .fetch_all(pool)
-    .await?;
-
-    let services = sqlx::query_as::<_, ServiceItem>(
-        r#"
-        SELECT name, description
-        FROM services
-        ORDER BY sort_order
-        "#,
-    )
-    .fetch_all(pool)
-    .await?;
-
-    let pro_stats = sqlx::query_as::<_, ProStat>(
-        r#"
-        SELECT label, value
-        FROM pro_stats
-        ORDER BY sort_order
-        "#,
-    )
-    .fetch_all(pool)
-    .await?;
+    let total_products =
+        total_products_opt.unwrap_or_else(|| category_counts.iter().map(|entry| entry.count).sum());
 
     Ok(StorefrontPayload {
         categories,

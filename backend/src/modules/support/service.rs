@@ -14,7 +14,7 @@ use crate::{
         auth::model::AdminIdentity,
         customer_auth::{model::CustomerIdentity, service as customer_auth_service},
     },
-    security::generate_session_token,
+    security::{generate_session_token, is_valid_email},
 };
 
 use super::{
@@ -38,29 +38,37 @@ pub async fn create_conversation(
     headers: &HeaderMap,
     input: &CreateSupportConversationInput,
 ) -> Result<CreateSupportConversationPayload, HttpError> {
-    let guest_name = required_guest_name(&input.guest_name)?;
-    let guest_email = valid_guest_email(&input.guest_email)?;
-    let body = valid_message_body(&input.message)?;
     let customer_identity = optional_customer_identity(pool, headers).await?;
-    let recent_conversations =
-        repository::count_recent_support_conversations_for_guest_email(pool, &guest_email)
-            .await
-            .map_err(map_support_error)?;
-    if recent_conversations >= MAX_NEW_CONVERSATIONS_PER_EMAIL_10_MINUTES {
-        return Err(new_conversation_rate_limit_error());
-    }
+    let (guest_name, guest_email) = match customer_identity.as_ref() {
+        Some(customer) => {
+            let name = if customer.display_name.trim().is_empty() {
+                required_guest_name(&input.guest_name)?
+            } else {
+                required_guest_name(&customer.display_name)?
+            };
+            let email = valid_guest_email(&customer.email)?;
+            (name, email)
+        }
+        None => (
+            required_guest_name(&input.guest_name)?,
+            valid_guest_email(&input.guest_email)?,
+        ),
+    };
+    let body = valid_message_body(&input.message)?;
     let token = generate_session_token();
 
-    let (conversation, message) = repository::create_support_conversation(
+    let (conversation, message) = repository::create_support_conversation_with_rate_limit(
         pool,
         &guest_name,
         &guest_email,
         customer_identity.map(|identity| identity.customer_account_id),
         &body,
         &token,
+        MAX_NEW_CONVERSATIONS_PER_EMAIL_10_MINUTES,
     )
     .await
-    .map_err(map_support_error)?;
+    .map_err(map_support_error)?
+    .ok_or_else(new_conversation_rate_limit_error)?;
 
     Ok(CreateSupportConversationPayload {
         token,
@@ -99,17 +107,19 @@ pub async fn post_guest_message(
     input: &CreateSupportMessageInput,
 ) -> Result<SupportMessage, HttpError> {
     let body = valid_message_body(&input.body)?;
-    let recent_guest_messages =
-        repository::count_recent_guest_support_messages(pool, identity.conversation_id)
-            .await
-            .map_err(map_support_error)?;
-    if recent_guest_messages >= MAX_GUEST_MESSAGES_PER_CONVERSATION_PER_MINUTE {
-        return Err(guest_message_rate_limit_error());
+    match repository::insert_guest_support_message_with_rate_limit(
+        pool,
+        identity.conversation_id,
+        &body,
+        MAX_GUEST_MESSAGES_PER_CONVERSATION_PER_MINUTE,
+    )
+    .await
+    .map_err(map_support_error)?
+    {
+        crate::db::GuestSupportMessageInsert::RateLimited => Err(guest_message_rate_limit_error()),
+        crate::db::GuestSupportMessageInsert::ClosedOrMissing => Err(closed_conversation_error()),
+        crate::db::GuestSupportMessageInsert::Inserted(message) => Ok(message),
     }
-    repository::insert_guest_support_message(pool, identity.conversation_id, &body)
-        .await
-        .map_err(map_support_error)?
-        .ok_or_else(closed_conversation_error)
 }
 
 pub async fn close_conversation(
@@ -146,10 +156,22 @@ pub async fn admin_inbox(
         None => None,
     };
     let limit = inbox_limit(query.limit)?;
-    let mut items =
-        repository::fetch_support_inbox(pool, status.as_deref(), query.before, limit + 1)
-            .await
-            .map_err(map_support_error)?;
+    let before_ts = valid_before_ts(query.before_ts.as_deref())?;
+    if before_ts.is_some() && query.before.is_none() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Cursor timestamp requires a numeric before cursor id.".to_string(),
+        ));
+    }
+    let mut items = repository::fetch_support_inbox(
+        pool,
+        status.as_deref(),
+        query.before,
+        before_ts.as_deref(),
+        limit + 1,
+    )
+    .await
+    .map_err(map_support_error)?;
     let has_more = items.len() > limit as usize;
     if has_more {
         items.truncate(limit as usize);
@@ -168,15 +190,18 @@ pub async fn admin_thread(
     conversation_id: i32,
     query: &SupportMessagesQuery,
 ) -> Result<AdminSupportThreadPayload, HttpError> {
-    let conversation = fetch_conversation(pool, conversation_id).await?;
-    let messages = repository::fetch_support_messages(
-        pool,
-        conversation_id,
-        query.after_id,
-        MESSAGE_FETCH_LIMIT,
-    )
-    .await
-    .map_err(map_support_error)?;
+    let messages_fut = async {
+        repository::fetch_support_messages(
+            pool,
+            conversation_id,
+            query.after_id,
+            MESSAGE_FETCH_LIMIT,
+        )
+        .await
+        .map_err(map_support_error)
+    };
+    let (conversation, messages) =
+        tokio::try_join!(fetch_conversation(pool, conversation_id), messages_fut)?;
 
     Ok(AdminSupportThreadPayload {
         conversation,
@@ -191,6 +216,7 @@ pub async fn post_admin_message(
     input: &CreateSupportMessageInput,
 ) -> Result<SupportMessage, HttpError> {
     let body = valid_message_body(&input.body)?;
+    fetch_conversation(pool, conversation_id).await?;
     repository::insert_admin_support_message(pool, conversation_id, identity.user_id, &body)
         .await
         .map_err(map_support_error)?
@@ -218,7 +244,7 @@ pub async fn update_admin_conversation(
         validate_status_transition(&current.status, status)?;
     }
 
-    if let Some(assigned_admin_user_id) = input.assigned_admin_user_id {
+    if let Some(Some(assigned_admin_user_id)) = input.assigned_admin_user_id {
         let is_active = repository::active_admin_user_exists(pool, assigned_admin_user_id)
             .await
             .map_err(map_support_error)?;
@@ -235,9 +261,7 @@ pub async fn update_admin_conversation(
         .is_some_and(|status| status != current.status);
     let assignment_changed = input
         .assigned_admin_user_id
-        .is_some_and(|assigned_admin_user_id| {
-            current.assigned_admin_user_id != Some(assigned_admin_user_id)
-        });
+        .is_some_and(|next_assignee| current.assigned_admin_user_id != next_assignee);
 
     let updated = repository::update_support_conversation(
         pool,
@@ -245,7 +269,7 @@ pub async fn update_admin_conversation(
         &expected_status,
         requested_status.as_deref(),
         input.assigned_admin_user_id.is_some(),
-        input.assigned_admin_user_id,
+        input.assigned_admin_user_id.flatten(),
     )
     .await
     .map_err(map_support_error)?;
@@ -348,10 +372,17 @@ async fn fetch_conversation(
 
 fn required_guest_name(raw: &str) -> Result<String, HttpError> {
     let name = raw.trim();
-    if name.is_empty() {
+    let len = name.chars().count();
+    if len == 0 {
         return Err((
             StatusCode::BAD_REQUEST,
             "Guest name is required.".to_string(),
+        ));
+    }
+    if len > 120 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Guest name must be 120 characters or fewer.".to_string(),
         ));
     }
 
@@ -360,19 +391,7 @@ fn required_guest_name(raw: &str) -> Result<String, HttpError> {
 
 fn valid_guest_email(raw: &str) -> Result<String, HttpError> {
     let email = raw.trim();
-    let mut parts = email.split('@');
-    let local = parts.next().unwrap_or_default();
-    let domain = parts.next().unwrap_or_default();
-    let has_one_at = parts.next().is_none();
-    let valid = has_one_at
-        && !local.is_empty()
-        && !domain.is_empty()
-        && domain.contains('.')
-        && !domain.starts_with('.')
-        && !domain.ends_with('.')
-        && !email.chars().any(char::is_whitespace);
-
-    if !valid {
+    if email.chars().count() > 254 || !is_valid_email(email) {
         return Err((
             StatusCode::BAD_REQUEST,
             "Enter a valid guest email address.".to_string(),
@@ -380,6 +399,23 @@ fn valid_guest_email(raw: &str) -> Result<String, HttpError> {
     }
 
     Ok(email.to_string())
+}
+
+fn valid_before_ts(raw: Option<&str>) -> Result<Option<String>, HttpError> {
+    let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let is_safe = raw.len() <= 64
+        && raw.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b':' | b'.' | b'+' | b' ' | b'T')
+        });
+    if !is_safe {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Cursor timestamp format is invalid.".to_string(),
+        ));
+    }
+    Ok(Some(raw.to_string()))
 }
 
 fn valid_message_body(raw: &str) -> Result<String, HttpError> {
@@ -501,6 +537,16 @@ fn guest_message_rate_limit_error() -> HttpError {
 }
 
 fn map_support_error(error: anyhow::Error) -> HttpError {
+    for cause in error.chain() {
+        if let Some(sqlx::Error::Database(db_err)) = cause.downcast_ref::<sqlx::Error>()
+            && matches!(db_err.code().as_deref(), Some("22007" | "22008"))
+        {
+            return (
+                StatusCode::BAD_REQUEST,
+                "Cursor timestamp format is invalid.".to_string(),
+            );
+        }
+    }
     tracing::error!("support request failed: {error:?}");
     (
         StatusCode::INTERNAL_SERVER_ERROR,

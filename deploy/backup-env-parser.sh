@@ -66,8 +66,8 @@ parse_backup_env() {
 
   if [[ "$enforce" == "enforce_perms" ]]; then
     local owner mode
-    owner=$(stat -c %U "$file" 2>/dev/null) || { parse_env_fail "cannot stat $file"; return 1; }
-    mode=$(stat -c %a "$file" 2>/dev/null) || { parse_env_fail "cannot stat $file"; return 1; }
+    owner=$(stat -c %U "$file" 2>/dev/null || stat -f %Su "$file" 2>/dev/null) || { parse_env_fail "cannot stat $file"; return 1; }
+    mode=$(stat -c %a "$file" 2>/dev/null || stat -f %OLp "$file" 2>/dev/null) || { parse_env_fail "cannot stat $file"; return 1; }
     if [[ $EUID -eq 0 && "$owner" != "root" ]]; then
       parse_env_fail "$file must be owned by root (owner is $owner); refusing to load group-or-other-visible backup configuration"
       return 1
@@ -78,8 +78,8 @@ parse_backup_env() {
     fi
   fi
 
-  # Duplicate-key detection. `local -A` is bash 4+; the parser targets bash (shebang) on Linux.
-  local -A seen=()
+  # Duplicate-key detection using a delimited string for Bash 3.2 portability (macOS + Linux).
+  local seen_keys=$'\n'
   local lineno=0
   # The allowlist is defined across multiple lines; normalize newlines to spaces so the
   # whitespace-delimited containment check below works for keys at the end of a line.
@@ -106,11 +106,11 @@ parse_backup_env() {
       parse_env_fail "line $lineno: key '$key' is not in the supported BACKUP_* allowlist"
       return 1
     fi
-    if [[ -n "${seen[$key]:-}" ]]; then
+    if [[ "$seen_keys" == *$'\n'"$key"$'\n'* ]]; then
       parse_env_fail "line $lineno: duplicate key '$key' (a key may appear at most once)"
       return 1
     fi
-    seen[$key]=1
+    seen_keys="${seen_keys}${key}"$'\n'
     # Strip outer leading and trailing whitespace from unquoted value
     value=${value#"${value%%[![:space:]]*}"}
     value=${value%"${value##*[![:space:]]}"}

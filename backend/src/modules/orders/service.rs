@@ -19,9 +19,10 @@ pub async fn fetch_orders(
     pool: &PgPool,
     limit: Option<i64>,
     before: Option<i32>,
+    q: Option<&str>,
 ) -> Result<Paged<Order>> {
     let limit = limit.unwrap_or(DEFAULT_LIST_LIMIT).clamp(1, MAX_LIST_LIMIT);
-    let mut items = repository::fetch_orders(pool, limit + 1, before).await?;
+    let mut items = repository::fetch_orders(pool, limit + 1, before, q).await?;
     let has_more = items.len() > limit as usize;
     if has_more {
         items.truncate(limit as usize);
@@ -41,7 +42,40 @@ pub async fn create_order(
     input: &CreateOrderInput,
     customer_account_id: Option<i32>,
 ) -> Result<Order> {
-    let order = repository::create_order(pool, input, customer_account_id).await?;
+    create_order_with_options(
+        pool,
+        actor,
+        input,
+        customer_account_id,
+        None,
+        "web",
+        true,
+        false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn create_order_with_options(
+    pool: &PgPool,
+    actor: &str,
+    input: &CreateOrderInput,
+    customer_account_id: Option<i32>,
+    customer_account_email: Option<&str>,
+    channel: &str,
+    require_published: bool,
+    defer_loyalty: bool,
+) -> Result<Order> {
+    let order = repository::create_order_with_options(
+        pool,
+        input,
+        customer_account_id,
+        customer_account_email,
+        channel,
+        require_published,
+        defer_loyalty,
+    )
+    .await?;
     audit::service::record_event(
         pool,
         actor,

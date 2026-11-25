@@ -1,4 +1,4 @@
-use std::{env, fmt::Write, time::Duration};
+use std::{env, fmt::Write, sync::OnceLock, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
 use hmac::{Hmac, Mac};
@@ -66,6 +66,19 @@ pub struct HitPayConfig {
     client: Client,
 }
 
+fn shared_http_client() -> Result<Client> {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .context("failed to build the HitPay HTTP client")?;
+    let _ = CLIENT.set(client.clone());
+    Ok(CLIENT.get().cloned().unwrap_or(client))
+}
+
 impl HitPayConfig {
     /// Mode-specific credentials are deliberately separate. Production mode refuses generic or
     /// sandbox credentials, so changing only `HITPAY_MODE` can never activate live payments.
@@ -93,15 +106,12 @@ impl HitPayConfig {
             webhook_salt: resolved.webhook_salt,
             redirect_url,
             api_base: resolved.api_base.to_string(),
-            client: Client::builder()
-                .timeout(Duration::from_secs(20))
-                .build()
-                .with_context(|| {
-                    format!(
-                        "failed to build the HitPay {} HTTP client",
-                        resolved.mode.label()
-                    )
-                })?,
+            client: shared_http_client().with_context(|| {
+                format!(
+                    "failed to build the HitPay {} HTTP client",
+                    resolved.mode.label()
+                )
+            })?,
         }))
     }
 
@@ -157,6 +167,8 @@ struct HitPayPayment {
     status_reason: Option<String>,
     #[serde(default)]
     status_reason_code: Option<String>,
+    #[serde(default)]
+    refunded_amount: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -226,10 +238,16 @@ pub async fn start_checkout(
             )
         })?;
     if !response.status().is_success() {
-        bail!(
-            "HitPay rejected the payment request (HTTP {}).",
-            response.status()
-        );
+        let status = response.status();
+        if !status.is_server_error()
+            && !matches!(
+                status,
+                reqwest::StatusCode::REQUEST_TIMEOUT | reqwest::StatusCode::TOO_MANY_REQUESTS
+            )
+        {
+            let _ = db::cleanup_unbound_gateway_payment(pool, PROVIDER, order.id).await;
+        }
+        bail!("HitPay rejected the payment request (HTTP {status}).");
     }
     let response: HitPayPaymentRequest = response
         .json()
@@ -342,7 +360,7 @@ async fn reconcile_payment(
         normalized.provider_payment_id,
         payload_sha256
     );
-    db::apply_verified_gateway_payment_event(
+    let outcome = db::apply_verified_gateway_payment_event(
         pool,
         &db::VerifiedGatewayPaymentEvent {
             provider: PROVIDER,
@@ -358,11 +376,34 @@ async fn reconcile_payment(
         },
     )
     .await?;
+    let mut provider_refunded_total: i64 = 0;
+    let mut has_refunded_amount = false;
+    for payment in &request.payments {
+        if let Some(refunded_val) = payment.refunded_amount.as_ref()
+            && let Ok(cents) = money_to_cents(refunded_val)
+        {
+            provider_refunded_total += i64::from(cents.max(0));
+            has_refunded_amount = true;
+        }
+    }
+    let provider_refunded_cents =
+        has_refunded_amount.then(|| i32::try_from(provider_refunded_total).unwrap_or(i32::MAX));
+    let provider_reports_refunded = request.status.trim().eq_ignore_ascii_case("refunded");
+    db::settle_reconciled_gateway_refunds(
+        pool,
+        payment_id,
+        provider_refunded_cents,
+        provider_reports_refunded,
+    )
+    .await?;
     let after = db::fetch_gateway_payment(pool, payment_id).await?;
+    let changed = outcome.newly_captured_order_id.is_some()
+        || before.amount_refunded_cents != after.amount_refunded_cents
+        || (before.status != after.status && after.status != "Captured");
     Ok(GatewayReconciliationResult {
         payment_id,
         provider: PROVIDER.to_string(),
-        changed: before.status != after.status,
+        changed,
         status: after.status,
     })
 }
@@ -429,31 +470,56 @@ async fn refund_payment(
         }
     };
     if !response.status().is_success() {
+        let status = response.status();
+        let uncertain = status.is_server_error()
+            || matches!(
+                status,
+                reqwest::StatusCode::REQUEST_TIMEOUT | reqwest::StatusCode::TOO_MANY_REQUESTS
+            );
         db::fail_gateway_refund(
             pool,
             prepared.refund_id,
-            &format!("HitPay rejected the refund (HTTP {}).", response.status()),
-            false,
+            &format!("HitPay rejected the refund (HTTP {status})."),
+            uncertain,
         )
         .await?;
-        bail!("HitPay rejected the refund (HTTP {}).", response.status());
+        bail!("HitPay rejected the refund (HTTP {status}).");
     }
-    let response: HitPayRefundResponse = response
-        .json()
-        .await
-        .context("HitPay returned an invalid refund response")?;
-    let response_amount = money_to_cents(&response.amount_refunded)?;
-    if !response.status.trim().eq_ignore_ascii_case("succeeded") {
+    let response: HitPayRefundResponse = match response.json().await {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            let reason = format!("HitPay returned an invalid refund response: {err}");
+            let _ = db::fail_gateway_refund(pool, prepared.refund_id, &reason, true).await;
+            return Err(err).context("HitPay returned an invalid refund response");
+        }
+    };
+    let response_amount = match money_to_cents(&response.amount_refunded) {
+        Ok(amount) => amount,
+        Err(err) => {
+            let reason = format!("HitPay returned an invalid refund amount: {err}");
+            let _ = db::fail_gateway_refund(pool, prepared.refund_id, &reason, true).await;
+            return Err(err);
+        }
+    };
+    let refund_status_lower = response.status.trim().to_ascii_lowercase();
+    if refund_status_lower != "succeeded" {
+        let uncertain = !matches!(
+            refund_status_lower.as_str(),
+            "failed" | "rejected" | "cancelled" | "canceled"
+        );
         db::fail_gateway_refund(
             pool,
             prepared.refund_id,
-            "HitPay returned a non-success refund status.",
-            false,
+            &format!("HitPay returned refund status '{refund_status_lower}'."),
+            uncertain,
         )
         .await?;
+        if uncertain {
+            bail!("HitPay refund is still processing or uncertain; reconcile before retrying.");
+        }
         bail!("HitPay did not complete the refund.");
     }
-    db::complete_gateway_refund(
+    if let Err(err) = db::complete_gateway_refund(
         pool,
         prepared.refund_id,
         &response.id,
@@ -461,7 +527,12 @@ async fn refund_payment(
         response_amount,
         &response.currency,
     )
-    .await?;
+    .await
+    {
+        let reason = format!("Failed to persist completed HitPay refund: {err}");
+        let _ = db::fail_gateway_refund(pool, prepared.refund_id, &reason, true).await;
+        return Err(err);
+    }
     Ok(GatewayRefundResult {
         payment_id: input.payment_id,
         provider: PROVIDER.to_string(),
@@ -559,11 +630,16 @@ fn normalize_payment_request(
     }
 
     let (status, payment_id, message) = match top_status.as_str() {
-        "completed" => {
+        "completed" | "refunded" | "partially_refunded" => {
             let succeeded: Vec<&HitPayPayment> = request
                 .payments
                 .iter()
-                .filter(|payment| payment.status.trim().eq_ignore_ascii_case("succeeded"))
+                .filter(|payment| {
+                    matches!(
+                        payment.status.trim().to_ascii_lowercase().as_str(),
+                        "succeeded" | "refunded" | "partially_refunded"
+                    )
+                })
                 .collect();
             if succeeded.len() != 1 {
                 bail!("Completed HitPay event does not contain exactly one successful payment.");
@@ -851,7 +927,9 @@ mod tests {
                 .fetch_one(pool)
                 .await
                 .expect("seed product");
-        sqlx::query("UPDATE products SET price_cents = 1000, stock_quantity = $1 WHERE id = $2")
+        sqlx::query(
+            "UPDATE products SET price_cents = 1000, stock_quantity = $1, featured = TRUE WHERE id = $2",
+        )
             .bind(stock)
             .bind(product_id)
             .execute(pool)

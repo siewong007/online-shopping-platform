@@ -309,8 +309,10 @@ function validateVoucherForm(values: VoucherFormState): RecordFormErrors<Voucher
   return errors;
 }
 
+const PERCENT_BPS_FORMATTER = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+
 function formatPercentBps(value: number): string {
-  return `${new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(value / 100)}%`;
+  return `${PERCENT_BPS_FORMATTER.format(value / 100)}%`;
 }
 
 function discountValueHelpText(discountType: "" | DiscountType, rawValue: string): string {
@@ -854,7 +856,6 @@ export function OfferManagementPanel({
         if (editingPromotionId === promotion.id) {
           closePromotionModal();
         }
-        setPendingDelete(null);
         notify({
           severity: "success",
           title: "Promotion deleted",
@@ -871,6 +872,7 @@ export function OfferManagementPanel({
         });
       } finally {
         setDeletingPromotionId(null);
+        setPendingDelete(null);
       }
       return;
     }
@@ -884,7 +886,6 @@ export function OfferManagementPanel({
       if (editingVoucherId === voucher.id) {
         closeVoucherModal();
       }
-      setPendingDelete(null);
       notify({
         severity: "success",
         title: "Voucher deleted",
@@ -901,6 +902,7 @@ export function OfferManagementPanel({
       });
     } finally {
       setDeletingVoucherId(null);
+      setPendingDelete(null);
     }
   };
 
@@ -1123,6 +1125,7 @@ export function OfferManagementPanel({
             </button>
           </div>
           <ManagementTable
+            key="promotions-table"
             columns={promotionColumns}
             emptyMessage={
               promotions.length === 0
@@ -1194,6 +1197,7 @@ export function OfferManagementPanel({
             </button>
           </div>
           <ManagementTable
+            key="vouchers-table"
             columns={voucherColumns}
             emptyMessage={
               vouchers.length === 0

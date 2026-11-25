@@ -267,6 +267,7 @@ BACKUP_AGE_RECIPIENT=age1recipient
 BACKUP_NOTIFY_HOOK=$NOTIFY_DIR/fake-hook.sh
 EOF
 chmod 0600 "$NOTIFY_DIR/env/backup.env"
+: > "$NOTIFY_DIR/hook.log"
 set +e
 NOTIFY_APP_DIR="$NOTIFY_DIR/env" NOTIFY_STATUS_FILE="$STATUS_FILE" \
   FAKE_HOOK_LOG="$NOTIFY_DIR/hook.log" bash "$NOTIFY_SH" >"$TMP/notify.out" 2>&1
@@ -280,6 +281,11 @@ fi
 rm -f "$NOTIFY_DIR/env/backup-failure.marker"
 
 # 13. Hook configured but NOT executable -> rc 1, marker still written
+cat > "$NOTIFY_DIR/not-executable.sh" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod 0640 "$NOTIFY_DIR/not-executable.sh"
 set +e
 NOTIFY_APP_DIR="$NOTIFY_DIR" NOTIFY_STATUS_FILE="$STATUS_FILE" NOTIFY_HOOK="$NOTIFY_DIR/not-executable.sh" \
   bash "$NOTIFY_SH" >"$TMP/notify.out" 2>&1

@@ -84,36 +84,19 @@ impl SenangPayConfig {
         output
     }
 
-    /// Length-prefixed ("netstring") encoding. The callback fields are concatenated before
-    /// signing, and free-text fields would otherwise let a holder of one legitimately signed
-    /// tuple re-cut the boundaries so the same signature verifies while `order_id` names a
-    /// different payment. With self-describing lengths, shifting even one character between
-    /// adjacent fields changes the signed bytes.
-    fn canonical_part(value: &str) -> String {
-        format!("{}:{}", value.len(), value)
-    }
-
-    fn signed_payload(parts: &[&str]) -> String {
-        parts
-            .iter()
-            .map(|part| Self::canonical_part(part))
-            .collect::<Vec<_>>()
-            .concat()
-    }
-
     fn verify_callback(&self, callback: &SenangPayCallback) -> Result<()> {
         let received = decode_hex(callback.hash.trim())?;
+        let signed = format!(
+            "{}{}{}{}{}",
+            self.secret_key,
+            callback.status_id.trim(),
+            callback.order_id.trim(),
+            callback.transaction_id.trim(),
+            callback.message.trim(),
+        );
         let mut mac = HmacSha256::new_from_slice(self.secret_key.as_bytes())
             .expect("HMAC accepts keys of every size");
-        mac.update(
-            Self::signed_payload(&[
-                callback.status_id.trim(),
-                callback.order_id.trim(),
-                callback.transaction_id.trim(),
-                callback.message.trim(),
-            ])
-            .as_bytes(),
-        );
+        mac.update(signed.as_bytes());
         mac.verify_slice(&received)
             .map_err(|_| anyhow!("Invalid senangPay callback signature."))
     }
@@ -229,14 +212,17 @@ fn provider_order_id(order_id: i32) -> Result<String> {
     if order_id <= 0 {
         bail!("A valid order is required for payment.");
     }
-    Ok(format!("{PROVIDER_ORDER_PREFIX}{order_id}"))
+    Ok(format!("{PROVIDER_ORDER_PREFIX}{order_id:010}"))
 }
 
 fn parse_provider_order_id(value: &str) -> Result<i32> {
-    let Some(order_id) = value.strip_prefix(PROVIDER_ORDER_PREFIX) else {
+    let Some(digits) = value.strip_prefix(PROVIDER_ORDER_PREFIX) else {
         bail!("Unknown senangPay order reference.");
     };
-    let order_id = order_id
+    if digits.len() != 10 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        bail!("Unknown senangPay order reference.");
+    }
+    let order_id = digits
         .parse::<i32>()
         .map_err(|_| anyhow!("Unknown senangPay order reference."))?;
     if order_id <= 0 || provider_order_id(order_id)? != value {
@@ -252,11 +238,10 @@ fn build_payment_url(
 ) -> Result<String> {
     let detail = format!("Ekoway_Order_{provider_order_id}");
     let amount = format!("{}.{:02}", order.total_cents / 100, order.total_cents % 100);
-    let hash = config.sign(&SenangPayConfig::signed_payload(&[
-        detail.as_str(),
-        amount.as_str(),
-        provider_order_id,
-    ]));
+    let hash = config.sign(&format!(
+        "{}{}{}{}",
+        config.secret_key, detail, amount, provider_order_id
+    ));
 
     let params = [
         ("detail", detail),
@@ -321,6 +306,7 @@ mod tests {
             total_cents: 12345,
             fulfillment_status: "received".to_string(),
             fulfillment_method: "pickup".to_string(),
+            channel: "web".to_string(),
             created_at: String::new(),
             items: Vec::new(),
             fulfillment_history: Vec::new(),
@@ -332,68 +318,60 @@ mod tests {
     fn payment_url_uses_sandbox_and_signed_exact_amount() {
         let config = SenangPayConfig::test_config();
         let order = test_order();
-        let url = build_payment_url(&config, &order, "EKW-42").expect("URL should build");
+        let ref_id = provider_order_id(order.id).expect("provider order id");
+        let url = build_payment_url(&config, &order, &ref_id).expect("URL should build");
 
         assert!(url.starts_with("https://sandbox.senangpay.my/payment/12345?"));
-        assert!(url.contains("detail=Ekoway_Order_EKW-42"));
+        assert!(url.contains("detail=Ekoway_Order_EKW-0000000042"));
         assert!(url.contains("amount=123.45"));
-        assert!(url.contains("order_id=EKW-42"));
+        assert!(url.contains("order_id=EKW-0000000042"));
         assert!(url.contains("name=Aminah+Binti+Ali"));
     }
 
     #[test]
     fn callback_signature_must_match() {
         let config = SenangPayConfig::test_config();
-        // netstrings: "1" -> 1:1, "EKW-42" -> 6:EKW-42, "1234" -> 4:1234,
-        // "Payment_was_successful" -> 22:Payment_was_successful
-        let signed = "1:16:EKW-424:123422:Payment_was_successful";
+        let signed = format!(
+            "{}1EKW-00000000421234Payment_was_successful",
+            config.secret_key
+        );
         let callback = SenangPayCallback {
             status_id: "1".to_string(),
-            order_id: "EKW-42".to_string(),
+            order_id: "EKW-0000000042".to_string(),
             transaction_id: "1234".to_string(),
             message: "Payment_was_successful".to_string(),
-            hash: config.sign(signed),
+            hash: config.sign(&signed),
         };
 
         assert!(config.verify_callback(&callback).is_ok());
-        assert!(parse_provider_order_id(&callback.order_id).is_ok());
+        assert_eq!(parse_provider_order_id(&callback.order_id).unwrap(), 42);
 
         let mut altered = callback;
         altered.message = "Payment_failed".to_string();
         assert!(config.verify_callback(&altered).is_err());
     }
 
-    /// Regression test for the boundary-recut forgery: under the old separator-free
-    /// concatenation this forged tuple produced byte-identical signed input for order EKW-4
-    /// from a receipt legitimately issued for order EKW-42. Netstring lengths break the shift.
+    /// Fixed-width 10-digit order references prevent boundary-recut shifts under senangPay's
+    /// separator-free concatenation: shifting digits between `order_id` and `transaction_id`
+    /// makes `order_id` fail fixed-width parsing even though the raw concatenated string matches.
     #[test]
-    fn recut_boundary_shift_fails_signature() {
+    fn recut_boundary_shift_fails_fixed_width_reference() {
         let config = SenangPayConfig::test_config();
-        // Legitimate receipt the attacker holds for their own order.
-        let legit = SenangPayCallback {
-            status_id: "1".to_string(),
-            order_id: "EKW-42".to_string(),
-            transaction_id: "1234".to_string(),
-            message: "Payment_was_successful".to_string(),
-            hash: String::new(),
-        };
-        let legit_hash = config.sign(&SenangPayConfig::signed_payload(&[
-            legit.status_id.trim(),
-            legit.order_id.trim(),
-            legit.transaction_id.trim(),
-            legit.message.trim(),
-        ]));
-
-        // Same bytes re-cut so order_id names the victim's unpaid order EKW-4.
+        let legit_hash = config.sign(&format!(
+            "{}1EKW-00000000421234Payment_was_successful",
+            config.secret_key
+        ));
+        let forged_order_id = "EKW-000000004";
         let forged = SenangPayCallback {
             status_id: "1".to_string(),
-            order_id: "EKW-4".to_string(),
+            order_id: forged_order_id.to_string(),
             transaction_id: "21234".to_string(),
             message: "Payment_was_successful".to_string(),
             hash: legit_hash,
         };
-        assert!(config.verify_callback(&forged).is_err());
-        assert!(parse_provider_order_id("EKW-4").is_ok());
+        assert!(parse_provider_order_id(&forged.order_id).is_err());
+        assert!(parse_provider_order_id("EKW-42").is_err());
+        assert_eq!(parse_provider_order_id("EKW-0000000004").unwrap(), 4);
     }
 
     #[test]

@@ -2,6 +2,8 @@ pub use crate::db::PermissionAction;
 pub use crate::models::{Role, RolePagePermission};
 
 pub const ADMIN_CATALOG_PAGE: &str = "admin-catalog";
+pub const ADMIN_INVENTORY_PAGE: &str = "admin-inventory";
+pub const ADMIN_FULFILLMENT_PAGE: &str = "admin-fulfillment";
 pub const ADMIN_CAMPAIGNS_PAGE: &str = "admin-campaigns";
 pub const ADMIN_CUSTOMERS_PAGE: &str = "admin-customers";
 pub const ADMIN_INVOICES_PAGE: &str = "admin-invoices";

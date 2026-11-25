@@ -142,10 +142,10 @@ OLD_PATH="$PATH"
 PATH="$FAKEBIN_F:$PATH"
 check_publish "noncollision_eperm_fails_immediately" "$SRC_F" 1 "" ""
 PATH="$OLD_PATH"
-if [[ "$(wc -l < "$LNCALLS_F")" == 1 ]]; then
+if [[ "$(wc -l < "$LNCALLS_F" | tr -d '[:space:]')" == 1 ]]; then
   PASS=$((PASS + 1)); echo "ok:   noncollision_eperm_single_ln_invocation (no fake collision retries)"
 else
-  FAIL=$((FAIL + 1)); echo "FAIL: noncollision_eperm_single_ln_invocation — expected exactly 1 ln call, got $(wc -l < "$LNCALLS_F")"
+  FAIL=$((FAIL + 1)); echo "FAIL: noncollision_eperm_single_ln_invocation — expected exactly 1 ln call, got $(wc -l < "$LNCALLS_F" | tr -d '[:space:]')"
 fi
 if [[ ! -e "$DIR/$STEM.dump.age" && -z "$(find "$DIR" -name "$STEM*.dump.age" 2>/dev/null)" ]]; then
   PASS=$((PASS + 1)); echo "ok:   noncollision_eperm_no_publication"
@@ -173,10 +173,10 @@ OLD_PATH="$PATH"
 PATH="$FAKEBIN_G:$PATH"
 check_publish "exdev_fails_immediately_not_collision" "$SRC_G" 1 "" ""
 PATH="$OLD_PATH"
-if [[ "$(wc -l < "$LNCALLS_G")" == 1 ]]; then
+if [[ "$(wc -l < "$LNCALLS_G" | tr -d '[:space:]')" == 1 ]]; then
   PASS=$((PASS + 1)); echo "ok:   exdev_single_ln_invocation (no fake collision retries)"
 else
-  FAIL=$((FAIL + 1)); echo "FAIL: exdev_single_ln_invocation — expected exactly 1 ln call, got $(wc -l < "$LNCALLS_G")"
+  FAIL=$((FAIL + 1)); echo "FAIL: exdev_single_ln_invocation — expected exactly 1 ln call, got $(wc -l < "$LNCALLS_G" | tr -d '[:space:]')"
 fi
 if [[ -z "$(find "$DIR" -name "$STEM*.dump.age" 2>/dev/null)" ]]; then
   PASS=$((PASS + 1)); echo "ok:   exdev_no_publication"

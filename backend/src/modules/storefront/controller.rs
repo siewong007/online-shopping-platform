@@ -1,7 +1,12 @@
+use std::fmt::Write;
+
 use axum::{
     Json,
     extract::{Query, State},
-    http::{HeaderMap, HeaderValue, StatusCode},
+    http::{
+        HeaderMap, HeaderValue, StatusCode,
+        header::{CACHE_CONTROL, CONTENT_TYPE},
+    },
 };
 
 use crate::{app_state::AppState, error};
@@ -29,7 +34,7 @@ pub async fn sitemap(
 ) -> Result<(StatusCode, HeaderMap, String), StatusCode> {
     let origin = std::env::var("PUBLIC_SITE_ORIGIN")
         .unwrap_or_else(|_| "https://ekowayhardware.com".to_string());
-    let trimmed_origin = origin.trim_end_matches('/').to_string();
+    let trimmed_origin = origin.trim_end_matches('/');
 
     let product_ids = service::fetch_published_product_ids(&state.pool)
         .await
@@ -38,30 +43,40 @@ pub async fn sitemap(
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
 
-    let mut xml = String::from(
+    let mut xml = String::with_capacity(512 + product_ids.len() * 110);
+    xml.push_str(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n",
     );
-    let mut push = |path: &str, priority: &str| {
-        xml.push_str(&format!(
-            "  <url><loc>{trimmed_origin}{path}</loc><priority>{priority}</priority></url>\n"
-        ));
-    };
-    push("/", "1.0");
-    push("/shop", "0.9");
-    push("/contact", "0.7");
-    push("/delivery", "0.6");
-    push("/returns", "0.5");
-    push("/terms", "0.3");
-    push("/privacy", "0.3");
+    for (path, priority) in [
+        ("/", "1.0"),
+        ("/shop", "0.9"),
+        ("/contact", "0.7"),
+        ("/delivery", "0.6"),
+        ("/returns", "0.5"),
+        ("/terms", "0.3"),
+        ("/privacy", "0.3"),
+    ] {
+        let _ = writeln!(
+            xml,
+            "  <url><loc>{trimmed_origin}{path}</loc><priority>{priority}</priority></url>"
+        );
+    }
     for id in product_ids {
-        push(&format!("/shop/products/{id}"), "0.7");
+        let _ = writeln!(
+            xml,
+            "  <url><loc>{trimmed_origin}/shop/products/{id}</loc><priority>0.7</priority></url>"
+        );
     }
     xml.push_str("</urlset>\n");
 
     let mut headers = HeaderMap::new();
     headers.insert(
-        axum::http::header::CONTENT_TYPE,
+        CONTENT_TYPE,
         HeaderValue::from_static("application/xml; charset=utf-8"),
+    );
+    headers.insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=300, stale-while-revalidate=600"),
     );
     Ok((StatusCode::OK, headers, xml))
 }

@@ -47,25 +47,33 @@ pub async fn fetch_membership_tiers(pool: &PgPool) -> Result<Vec<MembershipTier>
 pub async fn fetch_membership_tiers_with_benefits(
     pool: &PgPool,
 ) -> Result<Vec<MembershipTierWithBenefits>> {
-    let tiers = sqlx::query_as::<_, (i32, String, i32, i32)>(
-        r#"
-        SELECT id, name, rank, min_lifetime_purchase_cents
-        FROM membership_tiers
-        ORDER BY rank ASC
-        "#,
-    )
-    .fetch_all(pool)
-    .await?;
+    let tiers_fut = async {
+        sqlx::query_as::<_, (i32, String, i32, i32)>(
+            r#"
+            SELECT id, name, rank, min_lifetime_purchase_cents
+            FROM membership_tiers
+            ORDER BY rank ASC
+            "#,
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(anyhow::Error::from)
+    };
 
-    let benefit_rows = sqlx::query_as::<_, (i32, String, Option<String>)>(
-        r#"
-        SELECT tier_id, title, description
-        FROM membership_benefits
-        ORDER BY tier_id, sort_order, id
-        "#,
-    )
-    .fetch_all(pool)
-    .await?;
+    let benefit_rows_fut = async {
+        sqlx::query_as::<_, (i32, String, Option<String>)>(
+            r#"
+            SELECT tier_id, title, description
+            FROM membership_benefits
+            ORDER BY tier_id, sort_order, id
+            "#,
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(anyhow::Error::from)
+    };
+
+    let (tiers, benefit_rows) = tokio::try_join!(tiers_fut, benefit_rows_fut)?;
 
     let mut benefits_by_tier: HashMap<i32, Vec<MembershipBenefit>> = HashMap::new();
     for (tier_id, title, description) in benefit_rows {
@@ -98,97 +106,116 @@ pub async fn fetch_customer_transactions(
     limit: i64,
     offset: i64,
 ) -> Result<CustomerTransactionsPayload> {
-    let total = sqlx::query_scalar::<_, i64>(
-        r#"
-        SELECT COUNT(*)
-        FROM orders
-        WHERE customer_account_id = $1
-        "#,
-    )
-    .bind(customer_account_id)
-    .fetch_one(pool)
-    .await?;
+    let total_fut = async {
+        sqlx::query_scalar::<_, i64>(
+            r#"
+            SELECT COUNT(*)
+            FROM orders
+            WHERE customer_account_id = $1
+            "#,
+        )
+        .bind(customer_account_id)
+        .fetch_one(pool)
+        .await
+        .map_err(anyhow::Error::from)
+    };
 
-    let order_rows = sqlx::query_as::<_, (i32, String, String, i32, i32, String)>(
-        r#"
-        SELECT
-            id,
-            created_at::text AS created_at,
-            fulfillment_status,
-            subtotal_cents,
-            COALESCE(order_sales_meta.total_cents, orders.subtotal_cents) AS total_cents,
-            fulfillment_method
-        FROM orders
-        LEFT JOIN order_sales_meta ON order_sales_meta.order_id = orders.id
-        WHERE customer_account_id = $1
-        ORDER BY created_at DESC, id DESC
-        LIMIT $2 OFFSET $3
-        "#,
-    )
-    .bind(customer_account_id)
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(pool)
-    .await?;
+    let order_rows_fut = async {
+        sqlx::query_as::<_, (i32, String, String, i32, i32, String)>(
+            r#"
+            SELECT
+                id,
+                created_at::text AS created_at,
+                fulfillment_status,
+                subtotal_cents,
+                COALESCE(order_sales_meta.total_cents, orders.subtotal_cents) AS total_cents,
+                fulfillment_method
+            FROM orders
+            LEFT JOIN order_sales_meta ON order_sales_meta.order_id = orders.id
+            WHERE customer_account_id = $1
+            ORDER BY orders.created_at DESC, orders.id DESC
+            LIMIT $2 OFFSET $3
+            "#,
+        )
+        .bind(customer_account_id)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(pool)
+        .await
+        .map_err(anyhow::Error::from)
+    };
+
+    let (total, order_rows) = tokio::try_join!(total_fut, order_rows_fut)?;
 
     let order_ids = order_rows.iter().map(|(id, ..)| *id).collect::<Vec<_>>();
 
     let (item_rows, payment_rows, history_rows, offer_rows) = if order_ids.is_empty() {
         (Vec::new(), Vec::new(), Vec::new(), Vec::new())
     } else {
-        let items = sqlx::query_as::<_, (i32, String, i32, i32)>(
-            r#"
-            SELECT order_id, product_name, quantity, unit_price_cents
-            FROM order_items
-            WHERE order_id = ANY($1)
-            ORDER BY order_id, id
-            "#,
-        )
-        .bind(order_ids.as_slice())
-        .fetch_all(pool)
-        .await?;
-
-        let payments = sqlx::query_as::<_, (i32, String, String, i32, String, Option<String>)>(
-            r#"
-            SELECT order_id, method, status, amount_cents, reference,
-                   processed_at::text AS processed_at
-            FROM payments
-            WHERE order_id = ANY($1)
-            ORDER BY order_id, id
-            "#,
-        )
-        .bind(order_ids.as_slice())
-        .fetch_all(pool)
-        .await?;
-
-        let history = sqlx::query_as::<_, OrderFulfillmentHistory>(
-            r#"
-            SELECT id, order_id, from_status, to_status, note, changed_by,
-                   happened_at::text AS happened_at
-            FROM order_fulfillment_history
-            WHERE order_id = ANY($1)
-            ORDER BY order_id, happened_at, id
-            "#,
-        )
-        .bind(order_ids.as_slice())
-        .fetch_all(pool)
-        .await?;
-
-        let offers =
-            sqlx::query_as::<_, (i32, Option<i32>, Option<i32>, i32, String, Option<String>)>(
+        let items_fut = async {
+            sqlx::query_as::<_, (i32, String, i32, i32)>(
                 r#"
-            SELECT order_id, promotion_id, voucher_id, discount_snapshot_cents,
-                   label_snapshot, code_snapshot
-            FROM order_offer_redemptions
-            WHERE order_id = ANY($1)
-            ORDER BY order_id, id
-            "#,
+                SELECT order_id, product_name, quantity, unit_price_cents
+                FROM order_items
+                WHERE order_id = ANY($1)
+                ORDER BY order_id, id
+                "#,
             )
             .bind(order_ids.as_slice())
             .fetch_all(pool)
-            .await?;
+            .await
+            .map_err(anyhow::Error::from)
+        };
 
-        (items, payments, history, offers)
+        let payments_fut = async {
+            sqlx::query_as::<_, (i32, String, String, i32, String, Option<String>)>(
+                r#"
+                SELECT order_id, method, status, amount_cents, reference,
+                       processed_at::text AS processed_at
+                FROM payments
+                WHERE order_id = ANY($1)
+                ORDER BY order_id, id
+                "#,
+            )
+            .bind(order_ids.as_slice())
+            .fetch_all(pool)
+            .await
+            .map_err(anyhow::Error::from)
+        };
+
+        let history_fut = async {
+            sqlx::query_as::<_, OrderFulfillmentHistory>(
+                r#"
+                SELECT id, order_id, from_status, to_status, note, changed_by,
+                       happened_at::text AS happened_at
+                FROM order_fulfillment_history
+                WHERE order_id = ANY($1)
+                ORDER BY order_id, happened_at, id
+                "#,
+            )
+            .bind(order_ids.as_slice())
+            .fetch_all(pool)
+            .await
+            .map_err(anyhow::Error::from)
+        };
+
+        let offers_fut = async {
+            sqlx::query_as::<_, (i32, Option<i32>, Option<i32>, i32, String, Option<String>)>(
+                r#"
+                SELECT order_id, promotion_id, voucher_id, discount_snapshot_cents,
+                       label_snapshot, code_snapshot
+                FROM order_offer_redemptions
+                WHERE order_id = ANY($1)
+                ORDER BY order_id, id
+                "#,
+            )
+            .bind(order_ids.as_slice())
+            .fetch_all(pool)
+            .await
+            .map_err(anyhow::Error::from)
+        };
+
+        tokio::try_join!(items_fut, payments_fut, history_fut, offers_fut)?
     };
 
     let mut items_by_order: HashMap<i32, Vec<CustomerTransactionItem>> = HashMap::new();

@@ -68,11 +68,15 @@ export function confirmMfaEnrollment(code: string): Promise<AdminMfaRecoveryCode
   });
 }
 
-export function disableMfa(password: string, code: string): Promise<void> {
+export function disableMfa(input: {
+  password: string;
+  code?: string;
+  recovery_code?: string;
+}): Promise<void> {
   return requestJson<void>("/api/admin/mfa/disable", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ password, code })
+    body: JSON.stringify(input)
   });
 }
 

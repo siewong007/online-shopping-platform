@@ -1,5 +1,6 @@
 import { type FormEvent, useState } from "react";
 
+import { canManageRole } from "../../../app/adminHelpers";
 import { ConfirmModal } from "../../../shared/components/ConfirmModal";
 import {
   RecordForm,
@@ -37,6 +38,8 @@ const roleFields: RecordFormField<CreateRoleInput>[] = [
 
 type PermissionsPanelProps = {
   activeRoleId: number | null;
+  actorIsSuperAdmin?: boolean;
+  actorRoleId?: number | null;
   canCreate?: boolean;
   canDelete?: boolean;
   canUpdate?: boolean;
@@ -61,6 +64,8 @@ function emptyPermission(roleId: number, pageId: number): RolePagePermission {
 
 export function PermissionsPanel({
   activeRoleId,
+  actorIsSuperAdmin = false,
+  actorRoleId,
   canCreate = true,
   canDelete = true,
   canUpdate = true,
@@ -82,8 +87,16 @@ export function PermissionsPanel({
   const [savingPermissionKey, setSavingPermissionKey] = useState<string | null>(null);
 
   const activeRole = permissions?.roles.find((role) => role.id === activeRoleId) ?? null;
-  const canEditActiveRole = Boolean(canUpdate && activeRole && !activeRole.is_super_admin);
-  const canDeleteActiveRole = Boolean(canDelete && activeRole && !activeRole.is_super_admin);
+  const isActorSuper =
+    actorIsSuperAdmin ||
+    (actorRoleId != null &&
+      Boolean(permissions?.roles.find((role) => role.id === actorRoleId)?.is_super_admin));
+  const roleEditableByActor =
+    actorRoleId !== undefined
+      ? canManageRole(permissions, actorRoleId, activeRole?.id ?? null)
+      : Boolean(activeRole && !activeRole.is_super_admin);
+  const canEditActiveRole = Boolean(canUpdate && roleEditableByActor);
+  const canDeleteActiveRole = Boolean(canDelete && roleEditableByActor);
 
   const activeRoleKey = activeRole
     ? `${activeRole.id}:${activeRole.name}:${activeRole.description}`
@@ -138,10 +151,22 @@ export function PermissionsPanel({
     }
   };
 
+  const actorPermissionForPage = (pageId: number): RolePagePermission | null => {
+    if (!permissions || actorRoleId == null || isActorSuper) {
+      return null;
+    }
+
+    return (
+      permissions.permissions.find(
+        (permission) => permission.role_id === actorRoleId && permission.page_id === pageId
+      ) ?? emptyPermission(actorRoleId, pageId)
+    );
+  };
+
   const handleUpdateRole = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
-    if (!permissions || !activeRole || activeRole.is_super_admin || !canUpdate) {
+    if (!permissions || !activeRole || !canEditActiveRole) {
       return;
     }
 
@@ -171,7 +196,7 @@ export function PermissionsPanel({
   };
 
   const requestDeleteRole = () => {
-    if (!permissions || !activeRole || activeRole.is_super_admin || !canDelete) {
+    if (!permissions || !activeRole || !canDeleteActiveRole) {
       return;
     }
 
@@ -179,7 +204,12 @@ export function PermissionsPanel({
   };
 
   const confirmDeleteRole = async () => {
-    if (!permissions || !pendingDeleteRole || pendingDeleteRole.is_super_admin || !canDelete) {
+    if (
+      !permissions ||
+      !pendingDeleteRole ||
+      pendingDeleteRole.is_super_admin ||
+      !canDeleteActiveRole
+    ) {
       return;
     }
 
@@ -277,7 +307,8 @@ export function PermissionsPanel({
     }
 
     const key = `${nextPermission.role_id}-${nextPermission.page_id}-${action}`;
-    setSavingPermissionKey(key);
+    const rowKey = `${nextPermission.role_id}-${nextPermission.page_id}`;
+    setSavingPermissionKey(rowKey);
 
     try {
       await onUpdateRolePermission(nextPermission);
@@ -441,14 +472,26 @@ export function PermissionsPanel({
                         : action === "update"
                           ? permission.can_update
                           : permission.can_delete;
-                  const key = `${permission.role_id}-${permission.page_id}-${action}`;
-
+                  const actorPagePerm = actorPermissionForPage(page.id);
+                  const actorHoldsAction =
+                    actorPagePerm === null ||
+                    (action === "create"
+                      ? actorPagePerm.can_create && actorPagePerm.can_read
+                      : action === "update"
+                        ? actorPagePerm.can_update && actorPagePerm.can_read
+                        : action === "delete"
+                          ? actorPagePerm.can_delete && actorPagePerm.can_read
+                          : actorPagePerm.can_read);
                   return (
                     <label className="permission-toggle" key={action}>
                       <input
                         aria-label={`${page.name} ${action}`}
                         checked={checked}
-                        disabled={!canEditActiveRole || savingPermissionKey === key}
+                        disabled={
+                          !canEditActiveRole ||
+                          (!checked && !actorHoldsAction) ||
+                          savingPermissionKey === `${permission.role_id}-${permission.page_id}`
+                        }
                         onChange={(event) =>
                           void updatePermission(permission, action, event.target.checked)
                         }

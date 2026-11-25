@@ -82,6 +82,7 @@ pub async fn refund_gateway_payment(
     )
     .await;
     if result.status == "Succeeded"
+        && !result.duplicate
         && let Some(emailer) = emailer
     {
         emailer
@@ -154,12 +155,32 @@ pub async fn start_gateway_checkout(
     gateway: &dyn PaymentGateway,
     input: &crate::models::CreateOrderInput,
     customer_account_id: Option<i32>,
+    customer_account_email: Option<&str>,
     _approval: &PaymentInitiationApproval,
     emailer: Option<&Emailer>,
 ) -> Result<PaymentCheckout> {
-    let order =
-        crate::modules::orders::service::create_order(pool, "customer", input, customer_account_id)
-            .await?;
+    let order = crate::modules::orders::service::create_order_with_options(
+        pool,
+        "customer",
+        input,
+        customer_account_id,
+        customer_account_email,
+        "web",
+        true,
+        true,
+    )
+    .await?;
+
+    if order.total_cents == 0 {
+        if let Some(emailer) = emailer {
+            emailer.enqueue_order_confirmation(pool, &order).await;
+        }
+        return Ok(PaymentCheckout {
+            order,
+            payment_url: String::new(),
+            provider: "none".to_string(),
+        });
+    }
 
     match gateway.start_checkout(pool, order.clone()).await {
         // The durable checkout (and its payment ledger) now exists, so the confirmation email
@@ -186,7 +207,9 @@ pub async fn start_gateway_checkout(
             .await
             {
                 Ok(false) => {
-                    if let Err(cleanup_error) = crate::db::delete_order(pool, order.id).await {
+                    if let Err(cleanup_error) =
+                        crate::db::delete_order_for_gateway_cleanup(pool, order.id).await
+                    {
                         tracing::error!(%cleanup_error, order_id = order.id, provider = gateway.provider(), "failed to clean up incomplete payment checkout");
                     }
                 }

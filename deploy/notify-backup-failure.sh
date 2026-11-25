@@ -32,8 +32,12 @@ if [[ -z "$NOTIFY_HOOK" && -r "$NOTIFY_APP_DIR/backup.env" ]]; then
   # shellcheck disable=SC1090,SC1091
   if source "$(dirname "${BASH_SOURCE[0]}")/backup-env-parser.sh" 2>/dev/null \
     && command -v parse_backup_env >/dev/null 2>&1; then
-    parse_backup_env "$NOTIFY_APP_DIR/backup.env" 2>/dev/null || true
-    NOTIFY_HOOK="${BACKUP_NOTIFY_HOOK:-}"
+    BACKUP_NOTIFY_HOOK=""
+    if parse_backup_env "$NOTIFY_APP_DIR/backup.env" enforce_perms; then
+      NOTIFY_HOOK="${BACKUP_NOTIFY_HOOK:-}"
+    else
+      printf 'notify-backup-failure: WARNING: refusing to load hook from invalid or insecure backup.env\n' >&2
+    fi
   fi
 fi
 
@@ -50,12 +54,25 @@ printf 'notified_at=%s\ncategory=%s\nstatus_file=%s\nhook=%s\n' \
 chmod 0600 "$NOTIFY_MARKER"
 
 if command -v logger >/dev/null 2>&1; then
-  logger -p user.crit --id=$$ "online-shopping backup failure (category=$category); marker: $NOTIFY_MARKER; see $NOTIFY_STATUS_FILE"
+  logger -p user.crit --id=$$ "online-shopping backup failure (category=$category); marker: $NOTIFY_MARKER; see $NOTIFY_STATUS_FILE" 2>/dev/null \
+    || printf 'CRIT: online-shopping backup failure (category=%s); marker: %s\n' "$category" "$NOTIFY_MARKER" >&2
 else
   printf 'CRIT: online-shopping backup failure (category=%s); marker: %s\n' "$category" "$NOTIFY_MARKER" >&2
 fi
 
 if [[ -n "$NOTIFY_HOOK" ]]; then
+  if [[ "$NOTIFY_HOOK" != /* ]]; then
+    printf 'notify-backup-failure: BACKUP_NOTIFY_HOOK must be an absolute path: %s\n' "$NOTIFY_HOOK" >&2
+    exit 1
+  fi
+  hook_mode=$(stat -c %a "$NOTIFY_HOOK" 2>/dev/null || stat -f %OLp "$NOTIFY_HOOK" 2>/dev/null || true)
+  hook_owner=$(stat -c %u "$NOTIFY_HOOK" 2>/dev/null || stat -f %u "$NOTIFY_HOOK" 2>/dev/null || true)
+  if [[ ! -f "$NOTIFY_HOOK" || -L "$NOTIFY_HOOK" || -z "$hook_mode" ]] \
+    || (( (8#$hook_mode & 8#22) != 0 )) \
+    || { [[ $EUID -eq 0 ]] && [[ "$hook_owner" != "0" ]]; }; then
+    printf 'notify-backup-failure: refusing to execute unsafe BACKUP_NOTIFY_HOOK: %s\n' "$NOTIFY_HOOK" >&2
+    exit 1
+  fi
   if [[ -x "$NOTIFY_HOOK" ]]; then
     "$NOTIFY_HOOK" backup_failed "$NOTIFY_STATUS_FILE" "$category" \
       || { printf 'notify-backup-failure: BACKUP_NOTIFY_HOOK exited nonzero: %s\n' "$NOTIFY_HOOK" >&2; exit 1; }

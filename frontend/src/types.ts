@@ -70,8 +70,11 @@ export type {
 
 export type {
   CreatePaymentInput,
+  GatewayReconciliationResult,
+  GatewayRefundResult,
   Payment,
   PaymentStatus,
+  RefundPaymentInput,
   UpdatePaymentInput
 } from "./modules/payments/types";
 

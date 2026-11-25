@@ -6,6 +6,7 @@ export type CustomerPortalProfile = {
   points_balance: number;
   lifetime_purchase_cents: number;
   total_orders: number;
+  linked_order_count?: number;
   last_purchase_at: string | null;
   created_at: string;
   updated_at: string;
@@ -41,6 +42,7 @@ export type CustomerLookupOrderItem = {
 export type CustomerLookupOrder = {
   id: number;
   subtotal_cents: number;
+  total_cents?: number;
   fulfillment_status: string;
   created_at: string;
   items: CustomerLookupOrderItem[];

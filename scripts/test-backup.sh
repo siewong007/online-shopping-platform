@@ -488,10 +488,10 @@ for old in 20260101T000000Z-daily 20260102T000000Z-daily 20260103T000000Z-weekly
   touch -d '2026-01-01 00:00:00' "$CASE_TMP/remote/online-shopping-$old.dump.age.sha256"
 done
 t "retention_prunes_oldest_only" "expected success + local keeps 2 + remote keeps daily<=2 weekly<=1 + fresh kept" bash "$BACKUP_SH"
-LOCAL_AFTER="$(find "$CASE_TMP/local" -name '*.dump.age' | wc -l)"
-REMOTE_DAILY="$(find "$CASE_TMP/remote" -name '*daily*.dump.age' | wc -l)"
-REMOTE_WEEKLY="$(find "$CASE_TMP/remote" -name '*weekly*.dump.age' | wc -l)"
-REMOTE_TOTAL="$(find "$CASE_TMP/remote" -name '*.dump.age' | wc -l)"
+LOCAL_AFTER="$(find "$CASE_TMP/local" -name '*.dump.age' | wc -l | tr -d '[:space:]')"
+REMOTE_DAILY="$(find "$CASE_TMP/remote" -name '*daily*.dump.age' | wc -l | tr -d '[:space:]')"
+REMOTE_WEEKLY="$(find "$CASE_TMP/remote" -name '*weekly*.dump.age' | wc -l | tr -d '[:space:]')"
+REMOTE_TOTAL="$(find "$CASE_TMP/remote" -name '*.dump.age' | wc -l | tr -d '[:space:]')"
 FRESH_NAME="$(sed -n 's/.*"filename": "\([^"]*\)".*/\1/p' "$CASE_TMP/app/backup-status.json" | head -n 1)"
 if [[ "$LOCAL_AFTER" != 2 ]]; then echo "FAIL: local retention (expected 2, got $LOCAL_AFTER)"; FAIL=$((FAIL+1)); fi
 if [[ "$REMOTE_DAILY" -gt 2 ]]; then echo "FAIL: remote daily retention (got $REMOTE_DAILY)"; FAIL=$((FAIL+1)); fi
@@ -524,7 +524,7 @@ BACKUP_DB_NAME=online_shopping
 EOF
 t_expect_fail "upload_verify_corrupt_fails" "corrupt remote object must fail verification" bash "$BACKUP_SH"
 if [[ "$(status_category)" != "upload_verify_failed" ]]; then echo "FAIL: expected category upload_verify_failed, got '$(status_category)'"; FAIL=$((FAIL+1)); fi
-if [[ "$(find "$CASE_TMP/local" -name '*.dump.age' | wc -l)" != 1 ]]; then echo "FAIL: valid local backup deleted after verify failure"; FAIL=$((FAIL+1)); fi
+if [[ "$(find "$CASE_TMP/local" -name '*.dump.age' | wc -l | tr -d '[:space:]')" != 1 ]]; then echo "FAIL: valid local backup deleted after verify failure"; FAIL=$((FAIL+1)); fi
 
 # ------------------------------------------------------------------------------------------
 # 12b. Remote upload verification missing sidecar -> backup fails, local copy retained
@@ -542,7 +542,7 @@ BACKUP_DB_NAME=online_shopping
 EOF
 t_expect_fail "upload_verify_missing_sidecar_fails" "missing .sha256 sidecar must fail verification" bash "$BACKUP_SH"
 if [[ "$(status_category)" != "upload_verify_failed" ]]; then echo "FAIL: expected category upload_verify_failed, got '$(status_category)'"; FAIL=$((FAIL+1)); fi
-if [[ "$(find "$CASE_TMP/local" -name '*.dump.age' | wc -l)" != 1 ]]; then echo "FAIL: valid local backup deleted after verify failure"; FAIL=$((FAIL+1)); fi
+if [[ "$(find "$CASE_TMP/local" -name '*.dump.age' | wc -l | tr -d '[:space:]')" != 1 ]]; then echo "FAIL: valid local backup deleted after verify failure"; FAIL=$((FAIL+1)); fi
 
 # ------------------------------------------------------------------------------------------
 # 12c. Remote upload verification WRONG sidecar content -> backup fails, local copy retained
@@ -560,7 +560,7 @@ BACKUP_DB_NAME=online_shopping
 EOF
 t_expect_fail "upload_verify_wrong_sidecar_fails" "wrong .sha256 sidecar content must fail verification" bash "$BACKUP_SH"
 if [[ "$(status_category)" != "upload_verify_failed" ]]; then echo "FAIL: expected category upload_verify_failed, got '$(status_category)'"; FAIL=$((FAIL+1)); fi
-if [[ "$(find "$CASE_TMP/local" -name '*.dump.age' | wc -l)" != 1 ]]; then echo "FAIL: valid local backup deleted after sidecar-content verify failure"; FAIL=$((FAIL+1)); fi
+if [[ "$(find "$CASE_TMP/local" -name '*.dump.age' | wc -l | tr -d '[:space:]')" != 1 ]]; then echo "FAIL: valid local backup deleted after sidecar-content verify failure"; FAIL=$((FAIL+1)); fi
 
 # ------------------------------------------------------------------------------------------
 # 13. rclone retention delete failure -> warning only, backup reports ok, valid backups survive
@@ -587,9 +587,9 @@ t "rclone_delete_failure_is_nonfatal" "expected exit 0 + status ok + fresh backu
 FRESH13="$(sed -n 's/.*"filename": "\([^"]*\)".*/\1/p' "$CASE_TMP/app/backup-status.json" | head -n 1)"
 if [[ "$(status_category)" != "" ]]; then echo "FAIL: delete-failure case has error_category '$(status_category)'"; FAIL=$((FAIL+1)); fi
 if [[ -n "$FRESH13" && ! -f "$CASE_TMP/remote/$FRESH13" ]]; then echo "FAIL: fresh remote backup missing after delete failure"; FAIL=$((FAIL+1)); fi
-REMOTE_ALL="$(find "$CASE_TMP/remote" -name '*.dump.age' | wc -l)"
+REMOTE_ALL="$(find "$CASE_TMP/remote" -name '*.dump.age' | wc -l | tr -d '[:space:]')"
 if [[ "$REMOTE_ALL" != 4 ]]; then echo "FAIL: remote deletions should have been skipped (expected 4, got $REMOTE_ALL)"; FAIL=$((FAIL+1)); fi
-if [[ "$(find "$CASE_TMP/local" -name '*.dump.age' | wc -l)" != 2 ]]; then echo "FAIL: local retention should still prune (got $(find "$CASE_TMP/local" -name '*.dump.age' | wc -l))"; FAIL=$((FAIL+1)); fi
+if [[ "$(find "$CASE_TMP/local" -name '*.dump.age' | wc -l | tr -d '[:space:]')" != 2 ]]; then echo "FAIL: local retention should still prune (got $(find "$CASE_TMP/local" -name '*.dump.age' | wc -l | tr -d '[:space:]'))"; FAIL=$((FAIL+1)); fi
 
 # ------------------------------------------------------------------------------------------
 # 14. H1: SIGTERM mid-run -> status records "interrupted", never a stale ok

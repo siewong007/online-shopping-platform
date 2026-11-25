@@ -12,13 +12,13 @@ import type {
   UpdateCustomerPortalProfileInput
 } from "../../types";
 
-const membershipTiers = ["Bronze", "Silver", "Gold", "Pro Xtra", "VIP"];
+const membershipTiers = ["Bronze", "Silver", "Gold", "Pro Xtra"];
 
 const tierFilterOptions = ["All", ...membershipTiers];
 
 function membershipTierClass(tier: string): string {
   const slug = tier.toLowerCase().replace(/[^a-z0-9]+/g, "-");
-  if (tier === "VIP" || tier === "Pro Xtra") {
+  if (tier === "Pro Xtra") {
     return `live tier-badge tier-badge--${slug}`;
   }
   if (tier === "Gold") {
@@ -145,12 +145,14 @@ type CustomerPortalPanelProps = {
   ) => Promise<CustomerPortalProfile>;
   onDeleteCustomerPortalProfile: (profileId: number) => Promise<void>;
   onLoadMore: () => void;
+  onSearchQueryChange?: (q: string) => void;
   onUpdateCustomerPortalProfile: (
     profileId: number,
     input: UpdateCustomerPortalProfileInput
   ) => Promise<CustomerPortalProfile>;
   orders: Order[];
   profiles: CustomerPortalProfile[];
+  searchQuery?: string;
 };
 
 export function CustomerPortalPanel({
@@ -162,9 +164,11 @@ export function CustomerPortalPanel({
   onCreateCustomerPortalProfile,
   onDeleteCustomerPortalProfile,
   onLoadMore,
+  onSearchQueryChange,
   onUpdateCustomerPortalProfile,
   orders,
-  profiles
+  profiles,
+  searchQuery
 }: CustomerPortalPanelProps) {
   const { notify, notifyError } = useNotifications();
   const [createForm, setCreateForm] = useState<CustomerPortalFormState>(emptyCustomerPortalForm);
@@ -187,12 +191,35 @@ export function CustomerPortalPanel({
     [profiles, tierFilter]
   );
 
-  const totalPoints = profiles.reduce((sum, profile) => sum + profile.points_balance, 0);
-  const totalPurchaseCents = profiles.reduce(
-    (sum, profile) => sum + profile.lifetime_purchase_cents,
-    0
-  );
-  const totalOrders = profiles.reduce((sum, profile) => sum + profile.total_orders, 0);
+  const { totalPoints, totalPurchaseCents, totalOrders, tierCounts } = useMemo(() => {
+    let points = 0;
+    let purchaseCents = 0;
+    let orderCount = 0;
+    const counts = new Map<string, number>();
+
+    for (const profile of profiles) {
+      points += profile.points_balance;
+      purchaseCents += profile.lifetime_purchase_cents;
+      orderCount += profile.total_orders;
+      counts.set(profile.membership_tier, (counts.get(profile.membership_tier) ?? 0) + 1);
+    }
+
+    return {
+      totalPoints: points,
+      totalPurchaseCents: purchaseCents,
+      totalOrders: orderCount,
+      tierCounts: counts
+    };
+  }, [profiles]);
+
+  const linkedOrderCountsByEmail = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const order of orders) {
+      const key = order.customer_email.toLowerCase();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  }, [orders]);
 
   const handleCreate = async () => {
     if (!canCreate) {
@@ -379,16 +406,15 @@ export function CustomerPortalPanel({
       label: "Linked",
       align: "right" as const,
       sortValue: (profile: CustomerPortalProfile) =>
-        orders.filter(
-          (order) => order.customer_email.toLowerCase() === profile.customer_email.toLowerCase()
-        ).length,
-      render: (profile: CustomerPortalProfile) => {
-        const linkedOrders = orders.filter(
-          (order) => order.customer_email.toLowerCase() === profile.customer_email.toLowerCase()
-        );
-
-        return linkedOrders.length.toLocaleString();
-      }
+        profile.linked_order_count ??
+        linkedOrderCountsByEmail.get(profile.customer_email.toLowerCase()) ??
+        0,
+      render: (profile: CustomerPortalProfile) =>
+        (
+          profile.linked_order_count ??
+          linkedOrderCountsByEmail.get(profile.customer_email.toLowerCase()) ??
+          0
+        ).toLocaleString()
     },
     {
       key: "actions",
@@ -481,10 +507,7 @@ export function CustomerPortalPanel({
           filterSlot={
             <div className="admin-filter-pills" role="group" aria-label="Filter customers by tier">
               {tierFilterOptions.map((tier) => {
-                const count =
-                  tier === "All"
-                    ? profiles.length
-                    : profiles.filter((profile) => profile.membership_tier === tier).length;
+                const count = tier === "All" ? profiles.length : (tierCounts.get(tier) ?? 0);
                 const isActive = tierFilter === tier;
                 return (
                   <button
@@ -510,8 +533,11 @@ export function CustomerPortalPanel({
           initialSortKey="name"
           isLoadingMore={isLoadingMore}
           onLoadMore={onLoadMore}
+          onSearchChange={onSearchQueryChange}
           rows={filteredProfiles}
           searchPlaceholder="Search customer name, email, or tier..."
+          searchValue={searchQuery}
+          serverFiltered={Boolean(onSearchQueryChange)}
           tableLabel="Customer profile management table"
         />
       </article>

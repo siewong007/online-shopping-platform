@@ -28,16 +28,32 @@ pub async fn admin_orders(
     identity: AdminIdentity,
     Query(query): Query<AdminListQuery>,
 ) -> Result<Json<Paged<Order>>, error::HttpError> {
-    permissions::service::ensure_permission(
+    permissions::service::ensure_any_permission(
         &state.pool,
         &identity,
-        permissions::model::ADMIN_ORDERS_PAGE,
-        permissions::model::PermissionAction::Read,
+        &[
+            (
+                permissions::model::ADMIN_ORDERS_PAGE,
+                permissions::model::PermissionAction::Read,
+            ),
+            (
+                permissions::model::ADMIN_FULFILLMENT_PAGE,
+                permissions::model::PermissionAction::Read,
+            ),
+            (
+                permissions::model::ADMIN_INVOICES_PAGE,
+                permissions::model::PermissionAction::Create,
+            ),
+            (
+                permissions::model::ADMIN_PAYMENTS_PAGE,
+                permissions::model::PermissionAction::Create,
+            ),
+        ],
         "order",
     )
     .await?;
 
-    service::fetch_orders(&state.pool, query.limit, query.before)
+    service::fetch_orders(&state.pool, query.limit, query.before, query.q.as_deref())
         .await
         .map(Json)
         .map_err(|error| error::map_admin_query_error("admin orders query failed", error))
@@ -57,9 +73,18 @@ pub async fn admin_create_order(
     )
     .await?;
 
-    let order = service::create_order(&state.pool, &identity.username, &input, None)
-        .await
-        .map_err(error::map_admin_error)?;
+    let order = service::create_order_with_options(
+        &state.pool,
+        &identity.username,
+        &input,
+        None,
+        None,
+        "admin",
+        false,
+        false,
+    )
+    .await
+    .map_err(error::map_admin_error)?;
     // Durable outbox: a confirmation email that cannot be sent must never fail the order it
     // confirms.
     state
@@ -116,11 +141,19 @@ pub async fn admin_update_order_fulfillment(
     identity: AdminIdentity,
     Json(input): Json<UpdateOrderFulfillmentInput>,
 ) -> Result<Json<Order>, error::HttpError> {
-    permissions::service::ensure_permission(
+    permissions::service::ensure_any_permission(
         &state.pool,
         &identity,
-        permissions::model::ADMIN_ORDERS_PAGE,
-        permissions::model::PermissionAction::Update,
+        &[
+            (
+                permissions::model::ADMIN_ORDERS_PAGE,
+                permissions::model::PermissionAction::Update,
+            ),
+            (
+                permissions::model::ADMIN_FULFILLMENT_PAGE,
+                permissions::model::PermissionAction::Update,
+            ),
+        ],
         "order",
     )
     .await?;
@@ -162,10 +195,22 @@ pub async fn checkout(
         ));
     }
 
-    let customer_account_id = identity.map(|identity| identity.customer_account_id);
-    let order = service::create_order(&state.pool, "customer", &input, customer_account_id)
-        .await
-        .map_err(error::map_admin_error)?;
+    let (customer_account_id, customer_account_email) = match identity {
+        Some(identity) => (Some(identity.customer_account_id), Some(identity.email)),
+        None => (None, None),
+    };
+    let order = service::create_order_with_options(
+        &state.pool,
+        "customer",
+        &input,
+        customer_account_id,
+        customer_account_email.as_deref(),
+        "web",
+        true,
+        false,
+    )
+    .await
+    .map_err(error::map_admin_error)?;
     state
         .emailer
         .enqueue_order_confirmation(&state.pool, &order)

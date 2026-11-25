@@ -48,7 +48,6 @@ pub async fn create_role(
     service::create_role(&state.pool, &identity, &input)
         .await
         .map(|role| (StatusCode::CREATED, Json(role)))
-        .map_err(error::map_admin_error)
 }
 
 pub async fn update_role(
@@ -69,7 +68,6 @@ pub async fn update_role(
     service::update_role(&state.pool, &identity, role_id, &input)
         .await
         .map(Json)
-        .map_err(error::map_admin_error)
 }
 
 pub async fn delete_role(
@@ -89,7 +87,6 @@ pub async fn delete_role(
     service::delete_role(&state.pool, &identity, role_id)
         .await
         .map(|()| StatusCode::NO_CONTENT)
-        .map_err(error::map_admin_error)
 }
 
 pub async fn update_role_permission(

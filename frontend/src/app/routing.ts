@@ -1,8 +1,26 @@
+import type { AdminTab } from "./adminHelpers";
 import type { LegalSlug } from "../modules/legal/content";
 import { JOB_LENSES, type JobLensId } from "../modules/storefront/jobLenses";
 import type { StorefrontSort } from "../types";
 
 export type { LegalSlug };
+
+const VALID_ADMIN_TABS = new Set<AdminTab>([
+  "overview",
+  "fulfillment",
+  "inventory",
+  "team-log",
+  "orders",
+  "sales",
+  "payments",
+  "invoices",
+  "catalog",
+  "campaigns",
+  "customers",
+  "support",
+  "settings",
+  "permissions"
+]);
 
 export type View = "landing" | "store" | "product" | "admin" | "forbidden" | "not-found" | "legal";
 
@@ -116,23 +134,60 @@ export const LEGAL_ROUTES: Record<string, LegalSlug> = {
   "/contact": "contact"
 };
 
+function normalizePath(pathname: string): string {
+  return pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+}
+
 export function viewFromPath(pathname: string): View {
-  if (pathname === "/admin") return "admin";
-  if (productIdFromPath(pathname) !== null) return "product";
-  if (pathname === "/shop") return "store";
-  if (pathname === "/forbidden") return "forbidden";
-  if (legalSlugFromPath(pathname) !== null) return "legal";
-  if (pathname === "/") return "landing";
+  const normalized = normalizePath(pathname);
+  if (normalized === "/admin") return "admin";
+  if (productIdFromPath(normalized) !== null) return "product";
+  if (normalized === "/shop") return "store";
+  if (normalized === "/forbidden") return "forbidden";
+  if (legalSlugFromPath(normalized) !== null) return "legal";
+  if (normalized === "/") return "landing";
   return "not-found";
 }
 
 export function legalSlugFromPath(pathname: string): LegalSlug | null {
-  return LEGAL_ROUTES[pathname] ?? null;
+  return LEGAL_ROUTES[normalizePath(pathname)] ?? null;
 }
 
 export function productIdFromPath(pathname: string): number | null {
-  const match = /^\/shop\/products\/(\d+)$/.exec(pathname);
+  const match = /^\/shop\/products\/(\d+)$/.exec(normalizePath(pathname));
   if (!match) return null;
   const id = Number(match[1]);
-  return Number.isFinite(id) ? id : null;
+  return Number.isInteger(id) && id >= 1 && id <= 2_147_483_647 ? id : null;
+}
+
+export function parseAdminTabSearch(search: string): AdminTab {
+  const params = new URLSearchParams(search);
+  const rawTab = params.get("tab")?.trim() as AdminTab | undefined;
+  return rawTab && VALID_ADMIN_TABS.has(rawTab) ? rawTab : "overview";
+}
+
+export function buildAdminTabSearch(tab: AdminTab, existingSearch = ""): string {
+  const params = new URLSearchParams(existingSearch);
+  params.delete("tab");
+  if (tab !== "overview" && VALID_ADMIN_TABS.has(tab)) {
+    params.set("tab", tab);
+  }
+  const encoded = params.toString();
+  return encoded ? `?${encoded}` : "";
+}
+
+export function consumePasswordResetToken(search: string): {
+  token: string | null;
+  search: string;
+} {
+  const params = new URLSearchParams(search);
+  const rawToken = params.get("reset_token")?.trim() ?? "";
+  if (!rawToken) {
+    return { token: null, search: search.startsWith("?") ? search.slice(1) : search };
+  }
+  params.delete("reset_token");
+  return {
+    token: rawToken,
+    search: params.toString()
+  };
 }

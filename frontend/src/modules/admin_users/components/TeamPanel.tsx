@@ -6,8 +6,9 @@ import {
   requestMfaStatus,
   startMfaEnrollment
 } from "../../auth/api/authApi";
+import { assignableRolesForActor, canManageAdminUser } from "../../../app/adminHelpers";
 import type { AdminMfaEnrollmentStart } from "../../auth/types";
-import type { Role } from "../../permissions/types";
+import type { PermissionsPayload, Role } from "../../permissions/types";
 import { ConfirmModal } from "../../../shared/components/ConfirmModal";
 import { ManagementTable } from "../../../shared/components/ManagementTable";
 import {
@@ -41,13 +42,20 @@ type ResetPasswordFormState = {
 };
 
 type TeamPanelProps = {
+  actorRoleId?: number | null;
   canCreate: boolean;
+  canResetMfa?: boolean;
   canUpdate: boolean;
   currentUserId: number;
+  demoMode?: boolean;
+  mfaStatusVersion?: number;
   onCreateUser: (input: CreateAdminUserInput) => Promise<AdminUser>;
+  onMfaChanged?: () => void;
+  onResetUserMfa?: (userId: number) => Promise<void>;
   onResetUserPassword: (userId: number, input: AdminResetPasswordInput) => Promise<void>;
   onSetUserActive: (userId: number, input: SetAdminUserActiveInput) => Promise<AdminUser>;
   onUpdateUserProfile: (userId: number, input: UpdateAdminUserProfileInput) => Promise<AdminUser>;
+  permissions?: PermissionsPayload | null;
   roles: Role[];
   users: AdminUser[];
 };
@@ -102,7 +110,10 @@ function createUserFields(roles: Role[]): RecordFormField<CreateUserFormState>[]
   ];
 }
 
-function editProfileFields(roles: Role[]): RecordFormField<EditProfileFormState>[] {
+function editProfileFields(
+  roles: Role[],
+  roleLocked: boolean
+): RecordFormField<EditProfileFormState>[] {
   return [
     {
       name: "display_name",
@@ -114,6 +125,7 @@ function editProfileFields(roles: Role[]): RecordFormField<EditProfileFormState>
       name: "role_id",
       label: "Role",
       type: "select",
+      disabled: roleLocked,
       options: roles.map((role) => ({ label: role.name, value: String(role.id) }))
     }
   ];
@@ -130,11 +142,11 @@ const resetPasswordFields: RecordFormField<ResetPasswordFormState>[] = [
   }
 ];
 
-type MfaCardProps = { onChanged: () => void };
+type MfaCardProps = { onChanged: () => void; statusVersion?: number };
 
 /// Self-contained "my account security" card: enrollment, recovery codes and disable all act on
 /// the signed-in identity server-side, so the card needs no user selection or extra props.
-function MfaCard({ onChanged }: MfaCardProps) {
+export function MfaCard({ onChanged, statusVersion = 0 }: MfaCardProps) {
   const { notify, notifyError } = useNotifications();
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [enrollment, setEnrollment] = useState<AdminMfaEnrollmentStart | null>(null);
@@ -149,7 +161,12 @@ function MfaCard({ onChanged }: MfaCardProps) {
     void (async () => {
       try {
         const status = await requestMfaStatus();
-        if (!cancelled) setEnabled(status.enabled);
+        if (!cancelled) {
+          setEnabled(status.enabled);
+          if (status.enabled) {
+            setEnrollment(null);
+          }
+        }
       } catch (error) {
         if (!cancelled) notifyError(error as Error, { operation: "mfa-status", scope: "team-mfa" });
       }
@@ -157,7 +174,7 @@ function MfaCard({ onChanged }: MfaCardProps) {
     return () => {
       cancelled = true;
     };
-  }, [notifyError]);
+  }, [notifyError, statusVersion]);
 
   const handleStartEnrollment = async () => {
     setIsBusy(true);
@@ -195,9 +212,14 @@ function MfaCard({ onChanged }: MfaCardProps) {
   };
 
   const handleDisable = async () => {
+    const trimmed = code.trim();
+    if (!password || !trimmed) return;
     setIsBusy(true);
     try {
-      await disableMfa(password, code.trim());
+      const isTotpCode = /^\d{6}$/.test(trimmed);
+      await disableMfa(
+        isTotpCode ? { password, code: trimmed } : { password, recovery_code: trimmed }
+      );
       setEnabled(false);
       setPassword("");
       setCode("");
@@ -304,14 +326,25 @@ function MfaCard({ onChanged }: MfaCardProps) {
               value={code}
             />
           </label>
-          <div className="form-actions">
+          <div className="form-actions split-actions">
             <button
               className="solid-button"
-              disabled={isBusy}
+              disabled={isBusy || !code.trim()}
               onClick={() => void handleConfirm()}
               type="button"
             >
               Confirm and enable
+            </button>
+            <button
+              className="outline-button"
+              disabled={isBusy}
+              onClick={() => {
+                setEnrollment(null);
+                setCode("");
+              }}
+              type="button"
+            >
+              Cancel
             </button>
           </div>
         </>
@@ -328,10 +361,11 @@ function MfaCard({ onChanged }: MfaCardProps) {
             />
           </label>
           <label className="admin-field">
-            Authenticator code
+            Authenticator or recovery code
             <input
-              inputMode="numeric"
+              autoComplete="one-time-code"
               onChange={(event) => setCode(event.target.value)}
+              placeholder="6-digit code or recovery code"
               value={code}
             />
           </label>
@@ -366,19 +400,33 @@ function MfaCard({ onChanged }: MfaCardProps) {
 }
 
 export function TeamPanel({
+  actorRoleId,
   canCreate,
+  canResetMfa = false,
   canUpdate,
   currentUserId,
+  demoMode = false,
+  mfaStatusVersion = 0,
   onCreateUser,
+  onMfaChanged,
+  onResetUserMfa,
   onResetUserPassword,
   onSetUserActive,
   onUpdateUserProfile,
+  permissions = null,
   roles,
   users
 }: TeamPanelProps) {
   const { notify, notifyError } = useNotifications();
+  const assignableRoles = useMemo(
+    () =>
+      permissions && actorRoleId !== undefined
+        ? assignableRolesForActor(permissions, actorRoleId)
+        : roles,
+    [actorRoleId, permissions, roles]
+  );
   const [createForm, setCreateForm] = useState<CreateUserFormState>(() =>
-    emptyCreateUserForm(roles)
+    emptyCreateUserForm(assignableRoles)
   );
   const [editForm, setEditForm] = useState<EditProfileFormState>({ display_name: "", role_id: "" });
   const [resetForm, setResetForm] = useState<ResetPasswordFormState>({ new_password: "" });
@@ -392,6 +440,8 @@ export function TeamPanel({
   const [isSavingReset, setIsSavingReset] = useState(false);
   const [togglingUserId, setTogglingUserId] = useState<number | null>(null);
   const [pendingToggleUser, setPendingToggleUser] = useState<AdminUser | null>(null);
+  const [resettingMfaUserId, setResettingMfaUserId] = useState<number | null>(null);
+  const [pendingResetMfaUser, setPendingResetMfaUser] = useState<AdminUser | null>(null);
 
   const roleNameById = useMemo(() => new Map(roles.map((role) => [role.id, role.name])), [roles]);
   const editingUser =
@@ -400,7 +450,7 @@ export function TeamPanel({
     resettingUserId === null ? null : (users.find((user) => user.id === resettingUserId) ?? null);
 
   const openCreate = () => {
-    setCreateForm(emptyCreateUserForm(roles));
+    setCreateForm(emptyCreateUserForm(assignableRoles));
     setIsCreateOpen(true);
   };
 
@@ -564,7 +614,6 @@ export function TeamPanel({
 
     try {
       await onSetUserActive(user.id, { is_active: nextActive });
-      setPendingToggleUser(null);
       notify({
         severity: "success",
         title: nextActive ? "Admin user reactivated" : "Admin user deactivated",
@@ -580,6 +629,36 @@ export function TeamPanel({
       });
     } finally {
       setTogglingUserId(null);
+      setPendingToggleUser(null);
+    }
+  };
+
+  const confirmResetMfa = async () => {
+    if (!pendingResetMfaUser || !canResetMfa || !onResetUserMfa) {
+      return;
+    }
+
+    const user = pendingResetMfaUser;
+    setResettingMfaUserId(user.id);
+
+    try {
+      await onResetUserMfa(user.id);
+      notify({
+        severity: "success",
+        title: "Admin MFA reset",
+        message: `Two-factor authentication was cleared for ${user.display_name}.`,
+        scope: "admin-users",
+        dedupeKey: `admin-users:${user.id}:mfa-reset:success`
+      });
+    } catch (error) {
+      notifyError(error, {
+        operation: "reset admin user MFA",
+        scope: "admin-users",
+        dedupeKey: `admin-users:${user.id}:mfa-reset:error`
+      });
+    } finally {
+      setResettingMfaUserId(null);
+      setPendingResetMfaUser(null);
     }
   };
 
@@ -618,34 +697,57 @@ export function TeamPanel({
       key: "actions",
       label: "Actions",
       align: "right" as const,
-      render: (user: AdminUser) => (
-        <div className="management-action-stack">
-          <button
-            className="outline-button table-action"
-            disabled={!canUpdate}
-            onClick={() => openEdit(user)}
-            type="button"
-          >
-            Edit
-          </button>
-          <button
-            className="outline-button table-action"
-            disabled={!canUpdate}
-            onClick={() => openReset(user)}
-            type="button"
-          >
-            Reset Password
-          </button>
-          <button
-            className={`outline-button table-action ${user.is_active ? "danger-button" : ""}`}
-            disabled={!canUpdate || user.id === currentUserId || togglingUserId === user.id}
-            onClick={() => requestToggleActive(user)}
-            type="button"
-          >
-            {togglingUserId === user.id ? "Saving..." : user.is_active ? "Deactivate" : "Activate"}
-          </button>
-        </div>
-      )
+      render: (user: AdminUser) => {
+        const canManageTarget =
+          permissions && actorRoleId !== undefined
+            ? canManageAdminUser(permissions, actorRoleId, user.role_id)
+            : true;
+        const canEditTarget = canUpdate && (user.id === currentUserId || canManageTarget);
+        const canResetTargetPassword = canUpdate && user.id !== currentUserId && canManageTarget;
+        const canToggleTargetActive = canUpdate && user.id !== currentUserId && canManageTarget;
+        return (
+          <div className="management-action-stack">
+            <button
+              className="outline-button table-action"
+              disabled={!canEditTarget}
+              onClick={() => openEdit(user)}
+              type="button"
+            >
+              Edit
+            </button>
+            <button
+              className="outline-button table-action"
+              disabled={!canResetTargetPassword}
+              onClick={() => openReset(user)}
+              type="button"
+            >
+              Reset Password
+            </button>
+            {canResetMfa && onResetUserMfa ? (
+              <button
+                className="outline-button table-action"
+                disabled={resettingMfaUserId === user.id || user.id === currentUserId}
+                onClick={() => setPendingResetMfaUser(user)}
+                type="button"
+              >
+                {resettingMfaUserId === user.id ? "Resetting..." : "Reset MFA"}
+              </button>
+            ) : null}
+            <button
+              className={`outline-button table-action ${user.is_active ? "danger-button" : ""}`}
+              disabled={!canToggleTargetActive || togglingUserId === user.id}
+              onClick={() => requestToggleActive(user)}
+              type="button"
+            >
+              {togglingUserId === user.id
+                ? "Saving..."
+                : user.is_active
+                  ? "Deactivate"
+                  : "Activate"}
+            </button>
+          </div>
+        );
+      }
     }
   ];
 
@@ -661,10 +763,17 @@ export function TeamPanel({
         </span>
       </div>
 
-      <MfaCard onChanged={() => undefined} />
+      {!demoMode ? (
+        <MfaCard onChanged={onMfaChanged ?? (() => undefined)} statusVersion={mfaStatusVersion} />
+      ) : null}
 
       <div className="record-toolbar">
-        <button className="solid-button" disabled={!canCreate} onClick={openCreate} type="button">
+        <button
+          className="solid-button"
+          disabled={!canCreate || assignableRoles.length === 0}
+          onClick={openCreate}
+          type="button"
+        >
           Invite Admin User
         </button>
       </div>
@@ -700,8 +809,8 @@ export function TeamPanel({
         title="Invite a staff member"
       >
         <RecordForm
-          disabled={!canCreate}
-          fields={createUserFields(roles)}
+          disabled={!canCreate || assignableRoles.length === 0}
+          fields={createUserFields(assignableRoles)}
           isSubmitting={isSavingCreate}
           onCancel={closeCreate}
           onChange={setCreateForm}
@@ -722,7 +831,12 @@ export function TeamPanel({
       >
         <RecordForm
           disabled={!canUpdate}
-          fields={editProfileFields(roles)}
+          fields={editProfileFields(
+            editingUser && !assignableRoles.some((role) => role.id === editingUser.role_id)
+              ? [...roles.filter((role) => role.id === editingUser.role_id), ...assignableRoles]
+              : assignableRoles,
+            editingUserId === currentUserId
+          )}
           isSubmitting={isSavingEdit}
           onCancel={closeEdit}
           onChange={setEditForm}
@@ -779,6 +893,28 @@ export function TeamPanel({
             : "Update user status"
         }
         tone={pendingToggleUser?.is_active ? "danger" : "warning"}
+      />
+
+      <ConfirmModal
+        confirmLabel="Reset MFA"
+        eyebrow="Team security"
+        isConfirming={pendingResetMfaUser !== null && resettingMfaUserId === pendingResetMfaUser.id}
+        isOpen={pendingResetMfaUser !== null}
+        message={
+          pendingResetMfaUser
+            ? `Remove authenticator enrollment and recovery codes for ${pendingResetMfaUser.display_name}? They will be able to sign in with their password until re-enrolling.`
+            : ""
+        }
+        onCancel={() => {
+          if (resettingMfaUserId === null) {
+            setPendingResetMfaUser(null);
+          }
+        }}
+        onConfirm={confirmResetMfa}
+        title={
+          pendingResetMfaUser ? `Reset MFA for ${pendingResetMfaUser.display_name}?` : "Reset MFA"
+        }
+        tone="warning"
       />
     </article>
   );

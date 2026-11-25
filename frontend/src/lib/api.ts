@@ -12,6 +12,7 @@ export {
   changeOwnPassword,
   createAdminUser,
   fetchAdminUsers,
+  resetAdminUserMfa,
   resetAdminUserPassword,
   setAdminUserActive,
   updateAdminUserProfile

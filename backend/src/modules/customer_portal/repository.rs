@@ -10,8 +10,9 @@ pub async fn fetch_customer_portal_profiles(
     pool: &PgPool,
     limit: i64,
     before: Option<i32>,
+    q: Option<&str>,
 ) -> Result<Vec<CustomerPortalProfile>> {
-    crate::db::fetch_customer_portal_profiles(pool, limit, before).await
+    crate::db::fetch_customer_portal_profiles(pool, limit, before, q).await
 }
 
 pub async fn verify_customer_order_ownership(
@@ -30,20 +31,21 @@ pub async fn lookup_customer_portal(
     crate::db::lookup_customer_portal(pool, email, order_id).await
 }
 
-pub async fn record_portal_lookup_attempt(
+pub async fn check_and_record_portal_lookup_attempt(
     pool: &PgPool,
     email: &str,
     source_ip: &str,
-) -> Result<()> {
-    crate::db::record_portal_lookup_attempt(pool, email, source_ip).await
-}
-
-pub async fn count_recent_portal_lookup_attempts(
-    pool: &PgPool,
-    email: &str,
-    source_ip: &str,
-) -> Result<(i64, i64)> {
-    crate::db::count_recent_portal_lookup_attempts(pool, email, source_ip).await
+    max_per_email: i64,
+    max_per_ip: i64,
+) -> Result<bool> {
+    crate::db::check_and_record_portal_lookup_attempt(
+        pool,
+        email,
+        source_ip,
+        max_per_email,
+        max_per_ip,
+    )
+    .await
 }
 
 pub async fn create_customer_portal_profile(

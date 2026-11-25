@@ -707,6 +707,11 @@ export const translations = {
     bm: "Perbualan ini telah ditutup. Mulakan perbualan baharu jika anda perlukan bantuan lagi.",
     zh: "此对话已关闭。如需更多帮助，请开始新的对话。"
   },
+  "support.startNewConversation": {
+    en: "Start new conversation",
+    bm: "Mulakan perbualan baharu",
+    zh: "开始新对话"
+  },
   "support.newConversation": {
     en: "Your previous support session has ended. You can start a new conversation below.",
     bm: "Sesi sokongan terdahulu anda telah tamat. Anda boleh mulakan perbualan baharu di bawah.",
@@ -1073,10 +1078,80 @@ export const translations = {
     bm: "Ditambah {n} × {product} ke troli",
     zh: "已将 {n} × {product} 加入购物车"
   },
+  "shop.cart.addedTitle": {
+    en: "Added to cart",
+    bm: "Ditambah ke troli",
+    zh: "已加入购物车"
+  },
+  "shop.cart.maxStockTitle": {
+    en: "Stock limit reached",
+    bm: "Had stok dicapai",
+    zh: "已达库存上限"
+  },
   "shop.cart.maxStock": {
     en: "Maximum available stock reached for {product}",
     bm: "Had stok maksimum dicapai untuk {product}",
     zh: "{product} 已达可用库存上限"
+  },
+  "shop.cart.inCart": {
+    en: "{n} in cart",
+    bm: "{n} dalam troli",
+    zh: "购物车中已有 {n} 件"
+  },
+  "shop.cart.dec": {
+    en: "Decrease quantity",
+    bm: "Kurangkan kuantiti",
+    zh: "减少数量"
+  },
+  "shop.cart.inc": {
+    en: "Increase quantity",
+    bm: "Tambah kuantiti",
+    zh: "增加数量"
+  },
+  "shop.cartd.openAction": {
+    en: "Open cart",
+    bm: "Buka troli",
+    zh: "打开购物车"
+  },
+  "shop.offers.stripLabel": {
+    en: "Storefront deals",
+    bm: "Tawaran kedai",
+    zh: "门店优惠"
+  },
+  "shop.offers.heading": {
+    en: "Available offers",
+    bm: "Tawaran tersedia",
+    zh: "当前优惠"
+  },
+  "shop.offers.note": {
+    en: "Apply deals straight to your cart",
+    bm: "Gunakan tawaran terus ke troli anda",
+    zh: "点击即可直接应用到购物车"
+  },
+  "shop.offers.grabPromo": {
+    en: "Apply offer",
+    bm: "Guna tawaran",
+    zh: "使用优惠"
+  },
+  "shop.offers.applyVoucher": {
+    en: "Use code",
+    bm: "Guna kod",
+    zh: "使用优惠码"
+  },
+  "shop.offers.applied": {
+    en: "Applied",
+    bm: "Digunakan",
+    zh: "已应用"
+  },
+  "shop.offers.apply": {
+    en: "Apply",
+    bm: "Guna",
+    zh: "使用"
+  },
+  "shop.reviews.signInToReview": {
+    en: "Sign in to review",
+    bm: "Log masuk untuk ulas",
+    zh: "登录后评价"
   },
   "shop.paymentReturn.title": {
     en: "Payment verification in progress",
@@ -1208,6 +1283,21 @@ export const translations = {
   },
   "account.signIn": { en: "Sign in", bm: "Log masuk", zh: "登录" },
   "account.register": { en: "Create account", bm: "Daftar akaun", zh: "注册账户" },
+  "account.invalidCredentials": {
+    en: "Invalid email or password.",
+    bm: "E-mel atau kata laluan tidak sah.",
+    zh: "邮箱或密码不正确。"
+  },
+  "account.sessionExpired": {
+    en: "Your session expired. Sign in again to continue.",
+    bm: "Sesi anda telah tamat. Log masuk semula untuk meneruskan.",
+    zh: "您的登录状态已失效，请重新登录。"
+  },
+  "account.noMembershipTiers": {
+    en: "Membership tiers are not configured right now.",
+    bm: "Peringkat keahlian belum disediakan buat masa ini.",
+    zh: "会员等级暂未配置。"
+  },
   "account.email": { en: "Email", bm: "E-mel", zh: "电子邮箱" },
   "account.password": { en: "Password", bm: "Kata laluan", zh: "密码" },
   "account.passwordHint": {
@@ -1306,7 +1396,104 @@ export const translations = {
   },
   "account.copyCode": { en: "Copy", bm: "Salin", zh: "复制" },
   "account.copiedCode": { en: "Copied", bm: "Disalin", zh: "已复制" },
+  "account.copyFailed": {
+    en: "Unable to copy automatically — copy code: {code}",
+    bm: "Tidak dapat salin automatik — salin kod: {code}",
+    zh: "无法自动复制，请手动复制优惠码：{code}"
+  },
   "account.applyInCart": { en: "Use in cart", bm: "Guna di troli", zh: "用于购物车" },
+  "account.lookupTab": { en: "Track order", bm: "Semak pesanan", zh: "查询订单" },
+  "account.lookupOrderId": { en: "Order number", bm: "Nombor pesanan", zh: "订单号" },
+  "account.lookupOrderPlaceholder": { en: "e.g. 1042", bm: "cth. 1042", zh: "例如 1042" },
+  "account.lookupHint": {
+    en: "Enter the email and order number from your checkout confirmation.",
+    bm: "Masukkan e-mel dan nombor pesanan daripada pengesahan anda.",
+    zh: "输入下单时使用的邮箱和订单号即可查询进度。"
+  },
+  "account.lookupSubmit": { en: "Find order", bm: "Cari pesanan", zh: "查找订单" },
+  "account.lookupSearching": { en: "Searching…", bm: "Sedang mencari…", zh: "正在查询…" },
+  "account.lookupEmpty": {
+    en: "No matching orders were found for that email and order number.",
+    bm: "Tiada pesanan sepadan ditemui untuk e-mel dan nombor pesanan tersebut.",
+    zh: "未找到与该邮箱和订单号匹配的订单。"
+  },
+  "account.lookupCreateAccount": {
+    en: "Save orders to an account",
+    bm: "Simpan pesanan ke akaun",
+    zh: "创建账户以保存订单"
+  },
+  "account.lookupInvalidOrderId": {
+    en: "Enter a valid numeric order number.",
+    bm: "Masukkan nombor pesanan berangka yang sah.",
+    zh: "请输入有效的数字订单号。"
+  },
+  "account.forgotLink": {
+    en: "Forgot password?",
+    bm: "Lupa kata laluan?",
+    zh: "忘记密码？"
+  },
+  "account.forgotTitle": {
+    en: "Reset your password",
+    bm: "Tetapkan semula kata laluan",
+    zh: "重置密码"
+  },
+  "account.forgotBody": {
+    en: "Enter your account email. If an account matches, we will send a 1-hour reset link.",
+    bm: "Masukkan e-mel akaun anda. Jika sepadan, kami akan hantar pautan tetapan semula 1 jam.",
+    zh: "输入您的账户邮箱；若邮箱已注册，我们将发送有效期为 1 小时的重置链接。"
+  },
+  "account.forgotSubmit": {
+    en: "Send reset link",
+    bm: "Hantar pautan",
+    zh: "发送重置链接"
+  },
+  "account.forgotSending": { en: "Sending…", bm: "Menghantar…", zh: "发送中…" },
+  "account.forgotSent": {
+    en: "If an account exists for that email, a password reset link is on its way.",
+    bm: "Jika akaun wujud untuk e-mel tersebut, pautan tetapan semula telah dihantar.",
+    zh: "如果该邮箱已注册账户，重置密码链接将很快送达。"
+  },
+  "account.backToSignIn": {
+    en: "Back to sign in",
+    bm: "Kembali ke log masuk",
+    zh: "返回登录"
+  },
+  "account.resetTitle": {
+    en: "Choose a new password",
+    bm: "Pilih kata laluan baharu",
+    zh: "设置新密码"
+  },
+  "account.resetNewPassword": {
+    en: "New password",
+    bm: "Kata laluan baharu",
+    zh: "新密码"
+  },
+  "account.resetConfirmPassword": {
+    en: "Confirm new password",
+    bm: "Sahkan kata laluan baharu",
+    zh: "确认新密码"
+  },
+  "account.resetMismatch": {
+    en: "Passwords do not match.",
+    bm: "Kata laluan tidak sepadan.",
+    zh: "两次输入的密码不一致。"
+  },
+  "account.resetSubmit": {
+    en: "Update password",
+    bm: "Kemas kini kata laluan",
+    zh: "更新密码"
+  },
+  "account.resetSaving": { en: "Updating…", bm: "Mengemas kini…", zh: "正在更新…" },
+  "account.resetSuccess": {
+    en: "Your password has been updated and you are signed in.",
+    bm: "Kata laluan anda telah dikemas kini dan anda telah log masuk.",
+    zh: "密码已更新并已为您登录。"
+  },
+  "account.resetInvalidToken": {
+    en: "This reset link is missing or has expired.",
+    bm: "Pautan tetapan semula ini tiada atau telah tamat tempoh.",
+    zh: "重置链接缺失或已过期。"
+  },
   "account.tierLadder": { en: "Membership tiers", bm: "Tahap keahlian", zh: "会员等级阶梯" },
   "account.currentTierBadge": { en: "Current", bm: "Semasa", zh: "当前" },
   "account.minSpend": {
@@ -1417,6 +1604,7 @@ export const translations = {
 
   /* ---- landing extras ---- */
   "landing.skipToContent": { en: "Skip to content", bm: "Langkau ke kandungan", zh: "跳至正文" },
+  "landing.skipGallery": { en: "Skip gallery ↓", bm: "Langkau galeri ↓", zh: "跳过门店图库 ↓" },
   "landing.shopOnlineCta": { en: "Shop online", bm: "Beli online", zh: "线上选购" },
   "landing.browseInShop": { en: "Browse in shop", bm: "Lihat di kedai", zh: "进入商店浏览" },
   "landing.menuOpen": { en: "Open navigation menu", bm: "Buka menu navigasi", zh: "打开导航菜单" },

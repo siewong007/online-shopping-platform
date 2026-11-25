@@ -22,9 +22,10 @@ pub async fn fetch_invoices(
     pool: &PgPool,
     limit: Option<i64>,
     before: Option<i32>,
+    q: Option<&str>,
 ) -> Result<Paged<Invoice>> {
     let limit = limit.unwrap_or(DEFAULT_LIST_LIMIT).clamp(1, MAX_LIST_LIMIT);
-    let mut items = repository::fetch_invoices(pool, limit + 1, before).await?;
+    let mut items = repository::fetch_invoices(pool, limit + 1, before, q).await?;
     let has_more = items.len() > limit as usize;
     if has_more {
         items.truncate(limit as usize);

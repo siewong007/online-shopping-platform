@@ -2,6 +2,7 @@ import { type FormEvent, useState } from "react";
 
 import { intlLocaleFor, useI18n } from "../../i18n/LanguageContext";
 import { TurnstileSlot, useTurnstile } from "../../shared/components/TurnstileSlot";
+import { parseApiTimestamp } from "../../shared/formatters";
 import { normalizeError } from "../../shared/notifications";
 import { createProductReview } from "../reviews/api/reviewsApi";
 import type { ProductReview } from "../reviews/types";
@@ -13,11 +14,13 @@ type ProductReviewsSectionProps = {
   reviewCount: number;
   canReview: boolean;
   alreadyReviewed: boolean;
+  isSignedIn?: boolean;
+  onSignInToReview?: () => void;
   onReviewCreated: (review: ProductReview) => void;
 };
 
 function formatReviewDate(raw: string, locale: string): string {
-  const parsed = new Date(raw);
+  const parsed = parseApiTimestamp(raw);
   if (Number.isNaN(parsed.getTime())) return raw;
   return new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(parsed);
 }
@@ -140,6 +143,8 @@ export function ProductReviewsSection({
   reviewCount,
   canReview,
   alreadyReviewed,
+  isSignedIn = false,
+  onSignInToReview,
   onReviewCreated
 }: ProductReviewsSectionProps) {
   const { lang, t } = useI18n();
@@ -187,6 +192,10 @@ export function ProductReviewsSection({
               type="button"
             >
               {t("shop.reviews.writeAction")}
+            </button>
+          ) : !canReview && !isSignedIn && onSignInToReview ? (
+            <button className="pdp-reviews__write" onClick={onSignInToReview} type="button">
+              {t("shop.reviews.signInToReview")}
             </button>
           ) : null}
         </div>

@@ -13,8 +13,9 @@ pub async fn fetch_invoices(
     pool: &PgPool,
     limit: i64,
     before: Option<i32>,
+    q: Option<&str>,
 ) -> Result<Vec<Invoice>> {
-    crate::db::fetch_invoices(pool, limit, before).await
+    crate::db::fetch_invoices(pool, limit, before, q).await
 }
 
 pub async fn create_invoice_from_order(

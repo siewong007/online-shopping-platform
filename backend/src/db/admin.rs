@@ -1,4 +1,4 @@
-use crate::models::*;
+use crate::{models::*, security::sha256_hex};
 use anyhow::{Result, anyhow, bail};
 use sqlx::{PgPool, Postgres, Transaction};
 
@@ -6,9 +6,12 @@ const LAST_SUPER_ADMIN_MESSAGE: &str = "Cannot deactivate or demote the only act
 pub const ADMIN_MANAGEMENT_LOCK_KEY: i64 = 7_261_001;
 const SUPER_ADMIN_MANAGEMENT_DENIED: &str = "Only a Super Admin can manage a Super Admin account.";
 const SUPER_ADMIN_ASSIGNMENT_DENIED: &str = "Only a Super Admin can assign the Super Admin role.";
+const SUBSET_ROLE_MANAGEMENT_DENIED: &str =
+    "Administrators cannot manage accounts or roles with permissions they do not hold.";
 const ADMIN_MANAGEMENT_PERMISSION_REVOKED: &str =
     "This admin role does not have enough admin user privileges.";
 const MAX_DISPLAY_NAME_CHARS: usize = 80;
+const MAX_USERNAME_BYTES: usize = 128;
 
 pub async fn count_admin_users(pool: &PgPool) -> Result<i64> {
     sqlx::query_scalar::<_, i64>(
@@ -34,6 +37,9 @@ pub async fn create_admin_user(
 
     if username.is_empty() || display_name.is_empty() {
         bail!("Username and display name are required.");
+    }
+    if username.len() > MAX_USERNAME_BYTES {
+        bail!("Username must be {MAX_USERNAME_BYTES} characters or fewer.");
     }
     if display_name.chars().count() > MAX_DISPLAY_NAME_CHARS {
         bail!("Display name must be 80 characters or fewer.");
@@ -89,14 +95,80 @@ pub async fn fetch_admin_user_by_username(
     .map_err(Into::into)
 }
 
+pub async fn create_admin_user_as_actor(
+    pool: &PgPool,
+    username: &str,
+    display_name: &str,
+    password_hash: &str,
+    role_id: i32,
+    actor_user_id: i32,
+) -> Result<AdminUser> {
+    let username = username.trim();
+    let display_name = display_name.trim();
+
+    if username.is_empty() || display_name.is_empty() {
+        bail!("Username and display name are required.");
+    }
+    if username.len() > MAX_USERNAME_BYTES {
+        bail!("Username must be {MAX_USERNAME_BYTES} characters or fewer.");
+    }
+    if display_name.chars().count() > MAX_DISPLAY_NAME_CHARS {
+        bail!("Display name must be 80 characters or fewer.");
+    }
+
+    let mut tx = pool.begin().await?;
+    acquire_admin_management_lock(&mut tx).await?;
+    let (actor_role_id, actor_is_super_admin) = lock_current_actor(&mut tx, actor_user_id).await?;
+    ensure_current_actor_has_admin_permission(&mut tx, actor_user_id, "create").await?;
+    ensure_super_admin_management_allowed(&mut tx, false, Some(role_id), actor_is_super_admin)
+        .await?;
+    if !actor_is_super_admin {
+        ensure_role_subset_of_actor(&mut tx, actor_role_id, role_id).await?;
+    }
+
+    let user = sqlx::query_as::<_, AdminUser>(
+        r#"
+        INSERT INTO admin_users (username, display_name, password_hash, role_id)
+        VALUES ($1, $2, $3, $4)
+        RETURNING id,
+                  username,
+                  display_name,
+                  role_id,
+                  is_active,
+                  created_at::text AS created_at,
+                  updated_at::text AS updated_at
+        "#,
+    )
+    .bind(username)
+    .bind(display_name)
+    .bind(password_hash)
+    .bind(role_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|err| {
+        if err
+            .as_database_error()
+            .is_some_and(|db_err| db_err.is_unique_violation())
+        {
+            anyhow::anyhow!("That username is already in use.")
+        } else {
+            anyhow::Error::from(err)
+        }
+    })?;
+
+    tx.commit().await?;
+    Ok(user)
+}
+
 pub async fn insert_admin_session(pool: &PgPool, admin_user_id: i32, token: &str) -> Result<()> {
+    let token_hash = sha256_hex(token.as_bytes());
     sqlx::query(
         r#"
         INSERT INTO admin_sessions (token, admin_user_id, expires_at)
         VALUES ($1, $2, now() + interval '7 days')
         "#,
     )
-    .bind(token)
+    .bind(token_hash)
     .bind(admin_user_id)
     .execute(pool)
     .await?;
@@ -105,13 +177,14 @@ pub async fn insert_admin_session(pool: &PgPool, admin_user_id: i32, token: &str
 }
 
 pub async fn delete_admin_session(pool: &PgPool, token: &str) -> Result<()> {
+    let token_hash = sha256_hex(token.as_bytes());
     sqlx::query(
         r#"
         DELETE FROM admin_sessions
         WHERE token = $1
         "#,
     )
-    .bind(token)
+    .bind(token_hash)
     .execute(pool)
     .await?;
 
@@ -122,6 +195,7 @@ pub async fn authenticate_admin_session(
     pool: &PgPool,
     token: &str,
 ) -> Result<Option<AdminIdentity>> {
+    let token_hash = sha256_hex(token.as_bytes());
     sqlx::query_as::<_, AdminIdentity>(
         r#"
         SELECT admin_users.id AS user_id,
@@ -142,7 +216,7 @@ pub async fn authenticate_admin_session(
           AND (admin_mfa_factors.admin_user_id IS NULL OR admin_sessions.mfa_verified_at IS NOT NULL)
         "#,
     )
-    .bind(token)
+    .bind(token_hash)
     .fetch_optional(pool)
     .await
     .map_err(Into::into)
@@ -213,9 +287,9 @@ pub async fn update_admin_user_profile(
 
     let mut tx = pool.begin().await?;
     acquire_admin_management_lock(&mut tx).await?;
-    let actor_is_super_admin = lock_current_actor_is_super_admin(&mut tx, actor_user_id).await?;
-    ensure_current_actor_can_manage_admin_users(&mut tx, actor_user_id).await?;
-    let (target_is_active, target_is_super_admin) =
+    let (actor_role_id, actor_is_super_admin) = lock_current_actor(&mut tx, actor_user_id).await?;
+    ensure_current_actor_has_admin_permission(&mut tx, actor_user_id, "update").await?;
+    let (target_is_active, target_role_id, target_is_super_admin) =
         lock_admin_user_for_management(&mut tx, admin_user_id).await?;
     ensure_super_admin_management_allowed(
         &mut tx,
@@ -224,6 +298,10 @@ pub async fn update_admin_user_profile(
         actor_is_super_admin,
     )
     .await?;
+    if !actor_is_super_admin {
+        ensure_role_subset_of_actor(&mut tx, actor_role_id, target_role_id).await?;
+        ensure_role_subset_of_actor(&mut tx, actor_role_id, role_id).await?;
+    }
     ensure_not_sole_active_super_admin(
         &mut tx,
         admin_user_id,
@@ -268,9 +346,9 @@ pub async fn set_admin_user_active(
 ) -> Result<AdminUser> {
     let mut tx = pool.begin().await?;
     acquire_admin_management_lock(&mut tx).await?;
-    let actor_is_super_admin = lock_current_actor_is_super_admin(&mut tx, actor_user_id).await?;
-    ensure_current_actor_can_manage_admin_users(&mut tx, actor_user_id).await?;
-    let (target_is_active, target_is_super_admin) =
+    let (actor_role_id, actor_is_super_admin) = lock_current_actor(&mut tx, actor_user_id).await?;
+    ensure_current_actor_has_admin_permission(&mut tx, actor_user_id, "update").await?;
+    let (target_is_active, target_role_id, target_is_super_admin) =
         lock_admin_user_for_management(&mut tx, admin_user_id).await?;
     ensure_super_admin_management_allowed(
         &mut tx,
@@ -279,6 +357,9 @@ pub async fn set_admin_user_active(
         actor_is_super_admin,
     )
     .await?;
+    if !actor_is_super_admin {
+        ensure_role_subset_of_actor(&mut tx, actor_role_id, target_role_id).await?;
+    }
 
     if !is_active {
         ensure_not_sole_active_super_admin(
@@ -322,6 +403,18 @@ pub async fn set_admin_user_active(
         .bind(admin_user_id)
         .execute(&mut *tx)
         .await?;
+
+        sqlx::query(
+            r#"
+            UPDATE admin_mfa_challenges
+            SET consumed_at = now()
+            WHERE admin_user_id = $1
+              AND consumed_at IS NULL
+            "#,
+        )
+        .bind(admin_user_id)
+        .execute(&mut *tx)
+        .await?;
     }
 
     tx.commit().await?;
@@ -336,9 +429,10 @@ pub async fn reset_admin_user_password(
 ) -> Result<()> {
     let mut tx = pool.begin().await?;
     acquire_admin_management_lock(&mut tx).await?;
-    let actor_is_super_admin = lock_current_actor_is_super_admin(&mut tx, actor_user_id).await?;
-    ensure_current_actor_can_manage_admin_users(&mut tx, actor_user_id).await?;
-    let (_, target_is_super_admin) = lock_admin_user_for_management(&mut tx, admin_user_id).await?;
+    let (actor_role_id, actor_is_super_admin) = lock_current_actor(&mut tx, actor_user_id).await?;
+    ensure_current_actor_has_admin_permission(&mut tx, actor_user_id, "update").await?;
+    let (_, target_role_id, target_is_super_admin) =
+        lock_admin_user_for_management(&mut tx, admin_user_id).await?;
     ensure_super_admin_management_allowed(
         &mut tx,
         target_is_super_admin,
@@ -346,6 +440,9 @@ pub async fn reset_admin_user_password(
         actor_is_super_admin,
     )
     .await?;
+    if !actor_is_super_admin {
+        ensure_role_subset_of_actor(&mut tx, actor_role_id, target_role_id).await?;
+    }
 
     let result = sqlx::query(
         r#"
@@ -368,6 +465,67 @@ pub async fn reset_admin_user_password(
         r#"
         DELETE FROM admin_sessions
         WHERE admin_user_id = $1
+        "#,
+    )
+    .bind(admin_user_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        UPDATE admin_mfa_challenges
+        SET consumed_at = now()
+        WHERE admin_user_id = $1
+          AND consumed_at IS NULL
+        "#,
+    )
+    .bind(admin_user_id)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn change_own_password_tx(
+    pool: &PgPool,
+    admin_user_id: i32,
+    password_hash: &str,
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    let result = sqlx::query(
+        r#"
+        UPDATE admin_users
+        SET password_hash = $1,
+            updated_at = now()
+        WHERE id = $2
+        "#,
+    )
+    .bind(password_hash)
+    .bind(admin_user_id)
+    .execute(&mut *tx)
+    .await?;
+
+    if result.rows_affected() == 0 {
+        bail!("Admin user not found.");
+    }
+
+    sqlx::query(
+        r#"
+        DELETE FROM admin_sessions
+        WHERE admin_user_id = $1
+        "#,
+    )
+    .bind(admin_user_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        UPDATE admin_mfa_challenges
+        SET consumed_at = now()
+        WHERE admin_user_id = $1
+          AND consumed_at IS NULL
         "#,
     )
     .bind(admin_user_id)
@@ -445,7 +603,7 @@ pub async fn record_admin_login_failure(
         VALUES ($1, $2)
         "#,
     )
-    .bind(username.trim().to_ascii_lowercase())
+    .bind(username.trim().to_lowercase())
     .bind(source_ip)
     .execute(&mut *tx)
     .await?;
@@ -462,31 +620,38 @@ pub async fn count_recent_admin_login_failures(
     username: &str,
     source_ip: &str,
 ) -> Result<(i64, i64)> {
-    let by_username = sqlx::query_scalar::<_, i64>(
-        r#"
-        SELECT COUNT(*)
-        FROM admin_login_failures
-        WHERE username = $1
-          AND attempted_at > now() - interval '15 minutes'
-        "#,
-    )
-    .bind(username.trim().to_ascii_lowercase())
-    .fetch_one(pool)
-    .await?;
+    let normalized_username = username.trim().to_lowercase();
+    let by_username_fut = async {
+        sqlx::query_scalar::<_, i64>(
+            r#"
+            SELECT COUNT(*)
+            FROM admin_login_failures
+            WHERE username = $1
+              AND attempted_at > now() - interval '15 minutes'
+            "#,
+        )
+        .bind(normalized_username)
+        .fetch_one(pool)
+        .await
+        .map_err(anyhow::Error::from)
+    };
 
-    let by_ip = sqlx::query_scalar::<_, i64>(
-        r#"
-        SELECT COUNT(*)
-        FROM admin_login_failures
-        WHERE source_ip = $1
-          AND attempted_at > now() - interval '15 minutes'
-        "#,
-    )
-    .bind(source_ip)
-    .fetch_one(pool)
-    .await?;
+    let by_ip_fut = async {
+        sqlx::query_scalar::<_, i64>(
+            r#"
+            SELECT COUNT(*)
+            FROM admin_login_failures
+            WHERE source_ip = $1
+              AND attempted_at > now() - interval '15 minutes'
+            "#,
+        )
+        .bind(source_ip)
+        .fetch_one(pool)
+        .await
+        .map_err(anyhow::Error::from)
+    };
 
-    Ok((by_username, by_ip))
+    tokio::try_join!(by_username_fut, by_ip_fut)
 }
 
 /// A successful sign-in proves the credentials are back in honest hands, so the account's
@@ -498,7 +663,7 @@ pub async fn clear_admin_login_failures(pool: &PgPool, username: &str) -> Result
         WHERE username = $1
         "#,
     )
-    .bind(username.trim().to_ascii_lowercase())
+    .bind(username.trim().to_lowercase())
     .execute(pool)
     .await?;
 
@@ -516,10 +681,10 @@ pub async fn acquire_admin_management_lock(tx: &mut Transaction<'_, Postgres>) -
 async fn lock_admin_user_for_management(
     tx: &mut Transaction<'_, Postgres>,
     admin_user_id: i32,
-) -> Result<(bool, bool)> {
-    sqlx::query_as::<_, (bool, bool)>(
+) -> Result<(bool, i32, bool)> {
+    sqlx::query_as::<_, (bool, i32, bool)>(
         r#"
-        SELECT admin_users.is_active, roles.is_super_admin
+        SELECT admin_users.is_active, admin_users.role_id, roles.is_super_admin
         FROM admin_users
         JOIN roles ON roles.id = admin_users.role_id
         WHERE admin_users.id = $1
@@ -532,21 +697,23 @@ async fn lock_admin_user_for_management(
     .ok_or_else(|| anyhow!("Admin user not found."))
 }
 
-async fn lock_current_actor_is_super_admin(
+pub(crate) async fn lock_current_actor(
     tx: &mut Transaction<'_, Postgres>,
     actor_user_id: i32,
-) -> Result<bool> {
-    let (is_active, is_super_admin) = lock_admin_user_for_management(tx, actor_user_id).await?;
+) -> Result<(i32, bool)> {
+    let (is_active, role_id, is_super_admin) =
+        lock_admin_user_for_management(tx, actor_user_id).await?;
     if !is_active {
         bail!("Admin session is no longer valid.");
     }
 
-    Ok(is_super_admin)
+    Ok((role_id, is_super_admin))
 }
 
-async fn ensure_current_actor_can_manage_admin_users(
+pub(crate) async fn ensure_current_actor_has_admin_permission(
     tx: &mut Transaction<'_, Postgres>,
     actor_user_id: i32,
+    action: &str,
 ) -> Result<()> {
     let is_allowed = sqlx::query_scalar::<_, bool>(
         r#"
@@ -556,7 +723,9 @@ async fn ensure_current_actor_can_manage_admin_users(
             JOIN roles ON roles.id = admin_users.role_id
             LEFT JOIN (
                 SELECT role_page_permissions.role_id,
-                       role_page_permissions.can_update
+                       role_page_permissions.can_create,
+                       role_page_permissions.can_update,
+                       role_page_permissions.can_delete
                 FROM role_page_permissions
                 JOIN permission_pages
                     ON permission_pages.id = role_page_permissions.page_id
@@ -565,17 +734,59 @@ async fn ensure_current_actor_can_manage_admin_users(
             WHERE admin_users.id = $1
               AND (
                   roles.is_super_admin = TRUE
-                  OR COALESCE(admin_permissions.can_update, FALSE) = TRUE
+                  OR ($2 = 'create' AND COALESCE(admin_permissions.can_create, FALSE) = TRUE)
+                  OR ($2 = 'update' AND COALESCE(admin_permissions.can_update, FALSE) = TRUE)
+                  OR ($2 = 'delete' AND COALESCE(admin_permissions.can_delete, FALSE) = TRUE)
               )
         )
         "#,
     )
     .bind(actor_user_id)
+    .bind(action)
     .fetch_one(&mut **tx)
     .await?;
 
     if !is_allowed {
         bail!(ADMIN_MANAGEMENT_PERMISSION_REVOKED);
+    }
+
+    Ok(())
+}
+
+pub(crate) async fn ensure_role_subset_of_actor(
+    tx: &mut Transaction<'_, Postgres>,
+    actor_role_id: i32,
+    target_role_id: i32,
+) -> Result<()> {
+    if actor_role_id == target_role_id {
+        return Ok(());
+    }
+
+    let exceeds = sqlx::query_scalar::<_, bool>(
+        r#"
+        SELECT EXISTS(
+            SELECT 1
+            FROM role_page_permissions target_perm
+            LEFT JOIN role_page_permissions actor_perm
+              ON actor_perm.role_id = $1
+             AND actor_perm.page_id = target_perm.page_id
+            WHERE target_perm.role_id = $2
+              AND (
+                  (target_perm.can_create AND NOT COALESCE(actor_perm.can_create, FALSE))
+                  OR (target_perm.can_read AND NOT COALESCE(actor_perm.can_read, FALSE))
+                  OR (target_perm.can_update AND NOT COALESCE(actor_perm.can_update, FALSE))
+                  OR (target_perm.can_delete AND NOT COALESCE(actor_perm.can_delete, FALSE))
+              )
+        )
+        "#,
+    )
+    .bind(actor_role_id)
+    .bind(target_role_id)
+    .fetch_one(&mut **tx)
+    .await?;
+
+    if exceeds {
+        bail!(SUBSET_ROLE_MANAGEMENT_DENIED);
     }
 
     Ok(())
@@ -587,14 +798,6 @@ async fn ensure_super_admin_management_allowed(
     requested_role_id: Option<i32>,
     actor_is_super_admin: bool,
 ) -> Result<()> {
-    if actor_is_super_admin {
-        return Ok(());
-    }
-
-    if target_is_super_admin {
-        bail!(SUPER_ADMIN_MANAGEMENT_DENIED);
-    }
-
     if let Some(role_id) = requested_role_id {
         let role_is_super_admin = sqlx::query_scalar::<_, bool>(
             r#"
@@ -608,9 +811,13 @@ async fn ensure_super_admin_management_allowed(
         .await?
         .ok_or_else(|| anyhow!("Role not found."))?;
 
-        if role_is_super_admin {
+        if !actor_is_super_admin && role_is_super_admin {
             bail!(SUPER_ADMIN_ASSIGNMENT_DENIED);
         }
+    }
+
+    if !actor_is_super_admin && target_is_super_admin {
+        bail!(SUPER_ADMIN_MANAGEMENT_DENIED);
     }
 
     Ok(())

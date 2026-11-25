@@ -45,3 +45,12 @@ pub use settings::*;
 pub(crate) use shipping::*;
 pub use storefront::*;
 pub use support::*;
+
+pub(crate) fn ilike_pattern(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw.map(str::trim).filter(|text| !text.is_empty())?;
+    let escaped = trimmed
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    Some(format!("%{escaped}%"))
+}

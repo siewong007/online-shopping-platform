@@ -57,6 +57,10 @@ function validateField<TValues extends object>(
   }
 
   if (textValue.trim().length > 0) {
+    if (control === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(textValue.trim())) {
+      return `${field.label} must be a valid email address.`;
+    }
+
     if (field.minLength !== undefined && textValue.trim().length < field.minLength) {
       return `${field.label} must be at least ${field.minLength} characters.`;
     }

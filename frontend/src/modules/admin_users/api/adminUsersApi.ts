@@ -1,5 +1,5 @@
 import { fallbackAdminUsers } from "../../../data/fallback";
-import { fetchJson, postJson, putJson } from "../../../shared/api/http";
+import { fetchJson, postJson, putJson, requestJson } from "../../../shared/api/http";
 import type {
   AdminResetPasswordInput,
   AdminUser,
@@ -36,6 +36,10 @@ export function resetAdminUserPassword(
   input: AdminResetPasswordInput
 ): Promise<void> {
   return putJson<AdminResetPasswordInput, void>(`/api/admin/users/${userId}/password`, input);
+}
+
+export function resetAdminUserMfa(userId: number): Promise<void> {
+  return requestJson<void>(`/api/admin/users/${userId}/mfa`, { method: "DELETE" });
 }
 
 export function changeOwnPassword(input: ChangeOwnPasswordInput): Promise<void> {

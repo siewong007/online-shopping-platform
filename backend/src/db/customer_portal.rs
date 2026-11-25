@@ -3,38 +3,36 @@ use anyhow::{Result, bail};
 use sqlx::PgPool;
 use std::collections::HashMap;
 
-/// Records one guest lookup attempt and prunes stale rows, so the throttle ledger the
-/// rate limit reads from stays bounded. Attempts are counted whether they succeed or
-/// miss: guessing order ids is exactly the behavior the cap exists to slow down.
-pub async fn record_portal_lookup_attempt(
-    pool: &PgPool,
-    email: &str,
-    source_ip: &str,
-) -> Result<()> {
-    let mut tx = pool.begin().await?;
-    sqlx::query(
-        r#"
-        INSERT INTO portal_lookup_attempts (email, source_ip)
-        VALUES ($1, $2)
-        "#,
-    )
-    .bind(email.trim().to_ascii_lowercase())
-    .bind(source_ip)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query("DELETE FROM portal_lookup_attempts WHERE attempted_at < now() - interval '1 day'")
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
-    Ok(())
+fn advisory_lock_key(label: &str, value: &str) -> i64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in label.as_bytes().iter().chain(b":").chain(value.as_bytes()) {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash as i64
 }
 
-/// Returns (attempts for this email, attempts from this source ip) inside the throttle window.
-pub async fn count_recent_portal_lookup_attempts(
+/// Atomically checks per-email and per-IP lookup budgets under advisory locks and records one
+/// attempt when allowed, preventing parallel lookup bursts from bypassing the rate cap.
+pub async fn check_and_record_portal_lookup_attempt(
     pool: &PgPool,
     email: &str,
     source_ip: &str,
-) -> Result<(i64, i64)> {
+    max_per_email: i64,
+    max_per_ip: i64,
+) -> Result<bool> {
+    let email = email.trim().to_ascii_lowercase();
+    let k1 = advisory_lock_key("portal_email", &email);
+    let k2 = advisory_lock_key("portal_ip", source_ip);
+    let (first_key, second_key) = if k1 <= k2 { (k1, k2) } else { (k2, k1) };
+
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1), pg_advisory_xact_lock($2)")
+        .bind(first_key)
+        .bind(second_key)
+        .execute(&mut *tx)
+        .await?;
+
     let by_email = sqlx::query_scalar::<_, i64>(
         r#"
         SELECT COUNT(*)
@@ -43,8 +41,8 @@ pub async fn count_recent_portal_lookup_attempts(
           AND attempted_at > now() - interval '10 minutes'
         "#,
     )
-    .bind(email.trim().to_ascii_lowercase())
-    .fetch_one(pool)
+    .bind(&email)
+    .fetch_one(&mut *tx)
     .await?;
 
     let by_ip = sqlx::query_scalar::<_, i64>(
@@ -56,67 +54,82 @@ pub async fn count_recent_portal_lookup_attempts(
         "#,
     )
     .bind(source_ip)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await?;
 
-    Ok((by_email, by_ip))
+    if by_email >= max_per_email || by_ip >= max_per_ip {
+        tx.commit().await?;
+        return Ok(false);
+    }
+
+    sqlx::query(
+        r#"
+        INSERT INTO portal_lookup_attempts (email, source_ip)
+        VALUES ($1, $2)
+        "#,
+    )
+    .bind(&email)
+    .bind(source_ip)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query("DELETE FROM portal_lookup_attempts WHERE attempted_at < now() - interval '1 day'")
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+    Ok(true)
 }
 
 pub async fn fetch_customer_portal_profiles(
     pool: &PgPool,
     limit: i64,
     before: Option<i32>,
+    q: Option<&str>,
 ) -> Result<Vec<CustomerPortalProfile>> {
-    let rows = match before {
-        Some(before_id) => {
-            sqlx::query_as::<_, CustomerPortalProfile>(
-                r#"
-                SELECT
-                    id,
-                    customer_name,
-                    customer_email,
-                    membership_tier,
-                    points_balance,
-                    lifetime_purchase_cents,
-                    total_orders,
-                    last_purchase_at::text AS last_purchase_at,
-                    created_at::text AS created_at,
-                    updated_at::text AS updated_at
-                FROM customer_portal_profiles
-                WHERE id < $1
-                ORDER BY id DESC
-                LIMIT $2
-                "#,
-            )
-            .bind(before_id)
-            .bind(limit)
-            .fetch_all(pool)
-            .await?
-        }
-        None => {
-            sqlx::query_as::<_, CustomerPortalProfile>(
-                r#"
-                SELECT
-                    id,
-                    customer_name,
-                    customer_email,
-                    membership_tier,
-                    points_balance,
-                    lifetime_purchase_cents,
-                    total_orders,
-                    last_purchase_at::text AS last_purchase_at,
-                    created_at::text AS created_at,
-                    updated_at::text AS updated_at
-                FROM customer_portal_profiles
-                ORDER BY id DESC
-                LIMIT $1
-                "#,
-            )
-            .bind(limit)
-            .fetch_all(pool)
-            .await?
-        }
-    };
+    let mut builder = sqlx::QueryBuilder::new(
+        "SELECT \
+            id, \
+            customer_name, \
+            customer_email, \
+            membership_tier, \
+            points_balance, \
+            lifetime_purchase_cents, \
+            total_orders, \
+            (SELECT COUNT(*) FROM orders \
+             WHERE lower(orders.customer_email) = lower(customer_portal_profiles.customer_email) \
+                OR (customer_portal_profiles.customer_account_id IS NOT NULL \
+                    AND orders.customer_account_id = customer_portal_profiles.customer_account_id) \
+            ) AS linked_order_count, \
+            last_purchase_at::text AS last_purchase_at, \
+            created_at::text AS created_at, \
+            updated_at::text AS updated_at \
+         FROM customer_portal_profiles \
+         WHERE TRUE",
+    );
+
+    if let Some(before_id) = before {
+        builder.push(" AND id < ");
+        builder.push_bind(before_id);
+    }
+
+    if let Some(pattern) = crate::db::ilike_pattern(q) {
+        builder.push(" AND (customer_name ILIKE ");
+        builder.push_bind(pattern.clone());
+        builder.push(" ESCAPE '\\' OR customer_email ILIKE ");
+        builder.push_bind(pattern.clone());
+        builder.push(" ESCAPE '\\' OR membership_tier ILIKE ");
+        builder.push_bind(pattern);
+        builder.push(" ESCAPE '\\')");
+    }
+
+    builder.push(" ORDER BY id DESC LIMIT ");
+    builder.push_bind(limit);
+
+    let rows = builder
+        .build_query_as::<CustomerPortalProfile>()
+        .fetch_all(pool)
+        .await?;
 
     Ok(rows)
 }
@@ -149,38 +162,25 @@ pub async fn lookup_customer_portal(
     order_id: i32,
 ) -> Result<CustomerLookupPayload> {
     let email = email.trim();
-    let profile = sqlx::query_as::<_, CustomerLookupProfile>(
-        r#"
-        SELECT
-            customer_name,
-            customer_email,
-            membership_tier,
-            points_balance,
-            lifetime_purchase_cents,
-            total_orders,
-            last_purchase_at::text AS last_purchase_at
-        FROM customer_portal_profiles
-        WHERE lower(customer_email) = lower($1)
-        "#,
-    )
-    .bind(email)
-    .fetch_optional(pool)
-    .await?;
 
     // Only the ownership-proving order is returned. This endpoint is guest-reachable with
     // knowledge of (email, order id), so handing back the full recent-order history would
     // let a guessed pair harvest far more than the shopper asked for.
-    let order_rows = sqlx::query_as::<_, (i32, i32, String, String)>(
+    let order_rows = sqlx::query_as::<_, (i32, i32, i32, String, String, String, bool)>(
         r#"
         SELECT
-            id,
-            subtotal_cents,
-            fulfillment_status,
-            created_at::text AS created_at
+            orders.id,
+            orders.subtotal_cents,
+            COALESCE(meta.total_cents, orders.subtotal_cents) AS total_cents,
+            orders.fulfillment_status,
+            orders.created_at::text AS created_at,
+            COALESCE(meta.payment_status, 'unpaid') AS payment_status,
+            (orders.stock_released_at IS NOT NULL) AS stock_released
         FROM orders
-        WHERE lower(customer_email) = lower($1)
-          AND id = $2
-        ORDER BY created_at DESC, id DESC
+        LEFT JOIN order_sales_meta meta ON meta.order_id = orders.id
+        WHERE lower(orders.customer_email) = lower($1)
+          AND orders.id = $2
+        ORDER BY orders.created_at DESC, orders.id DESC
         LIMIT 1
         "#,
     )
@@ -188,6 +188,35 @@ pub async fn lookup_customer_portal(
     .bind(order_id)
     .fetch_all(pool)
     .await?;
+
+    let expose_profile = order_rows.first().is_some_and(
+        |(_, _, total_cents, _, _, payment_status, stock_released)| {
+            payment_status == "paid" && !stock_released && *total_cents > 0
+        },
+    );
+
+    let profile = if expose_profile {
+        sqlx::query_as::<_, CustomerLookupProfile>(
+            r#"
+            SELECT
+                customer_name,
+                customer_email,
+                membership_tier,
+                points_balance,
+                lifetime_purchase_cents,
+                total_orders,
+                last_purchase_at::text AS last_purchase_at
+            FROM customer_portal_profiles
+            WHERE lower(customer_email) = lower($1)
+              AND customer_account_id IS NULL
+            "#,
+        )
+        .bind(email)
+        .fetch_optional(pool)
+        .await?
+    } else {
+        None
+    };
 
     let order_ids = order_rows.iter().map(|(id, ..)| *id).collect::<Vec<_>>();
     let item_rows = if order_ids.is_empty() {
@@ -221,17 +250,34 @@ pub async fn lookup_customer_portal(
     let orders = order_rows
         .into_iter()
         .map(
-            |(id, subtotal_cents, fulfillment_status, created_at)| CustomerLookupOrder {
-                id,
-                subtotal_cents,
-                fulfillment_status,
-                created_at,
-                items: items_by_order.remove(&id).unwrap_or_default(),
+            |(id, subtotal_cents, total_cents, fulfillment_status, created_at, _, _)| {
+                CustomerLookupOrder {
+                    id,
+                    subtotal_cents,
+                    total_cents,
+                    fulfillment_status,
+                    created_at,
+                    items: items_by_order.remove(&id).unwrap_or_default(),
+                }
             },
         )
         .collect();
 
     Ok(CustomerLookupPayload { profile, orders })
+}
+
+async fn resolve_canonical_membership_tier(pool: &PgPool, requested_tier: &str) -> Result<String> {
+    sqlx::query_scalar::<_, String>(
+        r#"
+        SELECT name
+        FROM membership_tiers
+        WHERE LOWER(name) = LOWER($1)
+        "#,
+    )
+    .bind(requested_tier.trim())
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| anyhow::anyhow!("Select a valid membership tier."))
 }
 
 pub async fn create_customer_portal_profile(
@@ -250,6 +296,8 @@ pub async fn create_customer_portal_profile(
         input.lifetime_purchase_cents,
         input.total_orders,
     )?;
+
+    let canonical_tier = resolve_canonical_membership_tier(pool, membership_tier).await?;
 
     let exists = sqlx::query_scalar::<_, bool>(
         r#"
@@ -277,6 +325,11 @@ pub async fn create_customer_portal_profile(
             points_balance,
             lifetime_purchase_cents,
             total_orders,
+            (SELECT COUNT(*) FROM orders
+             WHERE lower(orders.customer_email) = lower(customer_portal_profiles.customer_email)
+                OR (customer_portal_profiles.customer_account_id IS NOT NULL
+                    AND orders.customer_account_id = customer_portal_profiles.customer_account_id)
+            ) AS linked_order_count,
             last_purchase_at::text AS last_purchase_at,
             created_at::text AS created_at,
             updated_at::text AS updated_at
@@ -284,7 +337,7 @@ pub async fn create_customer_portal_profile(
     )
     .bind(customer_name)
     .bind(customer_email)
-    .bind(membership_tier)
+    .bind(canonical_tier)
     .bind(input.points_balance)
     .bind(input.lifetime_purchase_cents)
     .bind(input.total_orders)
@@ -311,6 +364,8 @@ pub async fn update_customer_portal_profile(
         input.total_orders,
     )?;
 
+    let canonical_tier = resolve_canonical_membership_tier(pool, membership_tier).await?;
+
     let email_exists = sqlx::query_scalar::<_, bool>(
         r#"
         SELECT EXISTS(
@@ -335,6 +390,10 @@ pub async fn update_customer_portal_profile(
         SET
             customer_name = $1,
             customer_email = $2,
+            customer_account_id = CASE
+                WHEN LOWER(customer_email) <> LOWER($2) THEN NULL
+                ELSE customer_account_id
+            END,
             membership_tier = $3,
             points_balance = $4,
             lifetime_purchase_cents = $5,
@@ -349,6 +408,11 @@ pub async fn update_customer_portal_profile(
             points_balance,
             lifetime_purchase_cents,
             total_orders,
+            (SELECT COUNT(*) FROM orders
+             WHERE lower(orders.customer_email) = lower(customer_portal_profiles.customer_email)
+                OR (customer_portal_profiles.customer_account_id IS NOT NULL
+                    AND orders.customer_account_id = customer_portal_profiles.customer_account_id)
+            ) AS linked_order_count,
             last_purchase_at::text AS last_purchase_at,
             created_at::text AS created_at,
             updated_at::text AS updated_at
@@ -356,7 +420,7 @@ pub async fn update_customer_portal_profile(
     )
     .bind(customer_name)
     .bind(customer_email)
-    .bind(membership_tier)
+    .bind(canonical_tier)
     .bind(input.points_balance)
     .bind(input.lifetime_purchase_cents)
     .bind(input.total_orders)
@@ -397,7 +461,7 @@ fn validate_customer_portal_input(
         bail!("Customer name, email and membership tier are required.");
     }
 
-    if !customer_email.contains('@') {
+    if !crate::security::is_valid_email(customer_email) {
         bail!("Customer email must be a valid address.");
     }
 

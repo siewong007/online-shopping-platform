@@ -54,11 +54,13 @@ async fn seed_product(pool: &PgPool) -> i32 {
         .fetch_one(pool)
         .await
         .expect("seed product");
-    sqlx::query("UPDATE products SET price_cents = 1000, stock_quantity = 7 WHERE id = $1")
-        .bind(product_id)
-        .execute(pool)
-        .await
-        .expect("set stock");
+    sqlx::query(
+        "UPDATE products SET price_cents = 1000, stock_quantity = 7, featured = TRUE WHERE id = $1",
+    )
+    .bind(product_id)
+    .execute(pool)
+    .await
+    .expect("set stock");
     product_id
 }
 

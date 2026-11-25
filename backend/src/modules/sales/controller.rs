@@ -30,7 +30,7 @@ pub async fn admin_sales(
     )
     .await?;
 
-    service::fetch_sales(&state.pool, query.limit, query.before)
+    service::fetch_sales(&state.pool, query.limit, query.before, query.q.as_deref())
         .await
         .map(Json)
         .map_err(|error| error::map_admin_query_error("admin sales query failed", error))

@@ -133,6 +133,26 @@ fn normalize_voucher_input(input: &CreateVoucherInput) -> Result<VoucherValues> 
     })
 }
 
+fn map_offer_timestamp_error(err: sqlx::Error) -> anyhow::Error {
+    if err
+        .as_database_error()
+        .is_some_and(|db_err| matches!(db_err.code().as_deref(), Some("22007" | "22008")))
+    {
+        return anyhow!("Invalid promotion or voucher schedule timestamp.");
+    }
+    err.into()
+}
+
+fn map_voucher_write_error(err: sqlx::Error) -> anyhow::Error {
+    if err
+        .as_database_error()
+        .is_some_and(|db_err| db_err.is_unique_violation())
+    {
+        return anyhow!("A voucher with that code already exists.");
+    }
+    map_offer_timestamp_error(err)
+}
+
 async fn validate_active_window(
     pool: &PgPool,
     starts_at: Option<&str>,
@@ -151,7 +171,8 @@ async fn validate_active_window(
     .bind(starts_at)
     .bind(ends_at)
     .fetch_one(pool)
-    .await?;
+    .await
+    .map_err(map_offer_timestamp_error)?;
 
     if !is_valid {
         bail!("{offer_kind} starts_at must be before or equal to ends_at.");
@@ -161,56 +182,64 @@ async fn validate_active_window(
 }
 
 pub async fn fetch_public_offers(pool: &PgPool) -> Result<PublicOffersPayload> {
-    let promotions = sqlx::query_as::<_, PublicPromotion>(
-        r#"
-        SELECT id,
-               label,
-               title,
-               description,
-               discount_type,
-               discount_value,
-               minimum_subtotal_cents,
-               is_stackable
-        FROM promotions
-        WHERE is_active = TRUE
-          AND discount_type IN ('fixed_cents', 'percent_bps')
-          AND discount_value > 0
-          AND (discount_type <> 'percent_bps' OR discount_value <= 10000)
-          AND minimum_subtotal_cents >= 0
-          AND (starts_at IS NULL OR starts_at <= now())
-          AND (ends_at IS NULL OR ends_at >= now())
-          AND (max_redemptions IS NULL OR redemption_count < max_redemptions)
-        ORDER BY sort_order, id
-        "#,
-    )
-    .fetch_all(pool)
-    .await?;
+    let promotions_fut = async {
+        sqlx::query_as::<_, PublicPromotion>(
+            r#"
+            SELECT id,
+                   label,
+                   title,
+                   description,
+                   discount_type,
+                   discount_value,
+                   minimum_subtotal_cents,
+                   is_stackable
+            FROM promotions
+            WHERE is_active = TRUE
+              AND discount_type IN ('fixed_cents', 'percent_bps')
+              AND discount_value > 0
+              AND (discount_type <> 'percent_bps' OR discount_value <= 10000)
+              AND minimum_subtotal_cents >= 0
+              AND (starts_at IS NULL OR starts_at <= now())
+              AND (ends_at IS NULL OR ends_at >= now())
+              AND (max_redemptions IS NULL OR redemption_count < max_redemptions)
+            ORDER BY sort_order, id
+            "#,
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(anyhow::Error::from)
+    };
 
-    let vouchers = sqlx::query_as::<_, PublicVoucher>(
-        r#"
-        SELECT id,
-               code,
-               title,
-               description,
-               discount_type,
-               discount_value,
-               minimum_subtotal_cents,
-               is_stackable
-        FROM vouchers
-        WHERE is_public = TRUE
-          AND is_active = TRUE
-          AND discount_type IN ('fixed_cents', 'percent_bps')
-          AND discount_value > 0
-          AND (discount_type <> 'percent_bps' OR discount_value <= 10000)
-          AND minimum_subtotal_cents >= 0
-          AND (starts_at IS NULL OR starts_at <= now())
-          AND (ends_at IS NULL OR ends_at >= now())
-          AND (max_redemptions IS NULL OR redemption_count < max_redemptions)
-        ORDER BY code
-        "#,
-    )
-    .fetch_all(pool)
-    .await?;
+    let vouchers_fut = async {
+        sqlx::query_as::<_, PublicVoucher>(
+            r#"
+            SELECT id,
+                   code,
+                   title,
+                   description,
+                   discount_type,
+                   discount_value,
+                   minimum_subtotal_cents,
+                   is_stackable
+            FROM vouchers
+            WHERE is_public = TRUE
+              AND is_active = TRUE
+              AND discount_type IN ('fixed_cents', 'percent_bps')
+              AND discount_value > 0
+              AND (discount_type <> 'percent_bps' OR discount_value <= 10000)
+              AND minimum_subtotal_cents >= 0
+              AND (starts_at IS NULL OR starts_at <= now())
+              AND (ends_at IS NULL OR ends_at >= now())
+              AND (max_redemptions IS NULL OR redemption_count < max_redemptions)
+            ORDER BY code
+            "#,
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(anyhow::Error::from)
+    };
+
+    let (promotions, vouchers) = tokio::try_join!(promotions_fut, vouchers_fut)?;
 
     Ok(PublicOffersPayload {
         promotions,
@@ -319,7 +348,7 @@ pub async fn create_promotion(pool: &PgPool, input: &CreatePromotionInput) -> Re
     .bind(values.rule.max_redemptions)
     .fetch_one(pool)
     .await
-    .map_err(Into::into)
+    .map_err(map_voucher_write_error)
 }
 
 pub async fn update_promotion(
@@ -385,24 +414,34 @@ pub async fn update_promotion(
     .bind(values.sort_order)
     .bind(promotion_id)
     .fetch_optional(pool)
-    .await?
+    .await
+    .map_err(map_voucher_write_error)?
     .ok_or_else(|| anyhow!("Promotion not found."))
 }
 
 pub async fn delete_promotion(pool: &PgPool, promotion_id: i32) -> Result<()> {
+    let mut tx = pool.begin().await?;
     let redemption_count = sqlx::query_scalar::<_, i32>(
         r#"
         SELECT redemption_count
         FROM promotions
         WHERE id = $1
+        FOR UPDATE
         "#,
     )
     .bind(promotion_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| anyhow!("Promotion not found."))?;
 
-    if redemption_count > 0 {
+    let has_history = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM order_offer_redemptions WHERE promotion_id = $1)",
+    )
+    .bind(promotion_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    if redemption_count > 0 || has_history {
         bail!("Promotions with recorded redemptions cannot be deleted.");
     }
 
@@ -414,13 +453,14 @@ pub async fn delete_promotion(pool: &PgPool, promotion_id: i32) -> Result<()> {
         "#,
     )
     .bind(promotion_id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
 
     if result.rows_affected() == 0 {
         bail!("Promotion cannot be deleted after a redemption.");
     }
 
+    tx.commit().await?;
     Ok(())
 }
 
@@ -539,7 +579,7 @@ pub async fn create_voucher(pool: &PgPool, input: &CreateVoucherInput) -> Result
     .bind(values.is_public)
     .fetch_one(pool)
     .await
-    .map_err(Into::into)
+    .map_err(map_voucher_write_error)
 }
 
 pub async fn update_voucher(
@@ -606,24 +646,34 @@ pub async fn update_voucher(
     .bind(values.is_public)
     .bind(voucher_id)
     .fetch_optional(pool)
-    .await?
+    .await
+    .map_err(map_voucher_write_error)?
     .ok_or_else(|| anyhow!("Voucher not found."))
 }
 
 pub async fn delete_voucher(pool: &PgPool, voucher_id: i32) -> Result<()> {
+    let mut tx = pool.begin().await?;
     let redemption_count = sqlx::query_scalar::<_, i32>(
         r#"
         SELECT redemption_count
         FROM vouchers
         WHERE id = $1
+        FOR UPDATE
         "#,
     )
     .bind(voucher_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| anyhow!("Voucher not found."))?;
 
-    if redemption_count > 0 {
+    let has_history = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM order_offer_redemptions WHERE voucher_id = $1)",
+    )
+    .bind(voucher_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    if redemption_count > 0 || has_history {
         bail!("Vouchers with recorded redemptions cannot be deleted.");
     }
 
@@ -635,12 +685,13 @@ pub async fn delete_voucher(pool: &PgPool, voucher_id: i32) -> Result<()> {
         "#,
     )
     .bind(voucher_id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
 
     if result.rows_affected() == 0 {
         bail!("Voucher cannot be deleted after a redemption.");
     }
 
+    tx.commit().await?;
     Ok(())
 }

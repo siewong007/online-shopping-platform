@@ -7,6 +7,46 @@ import type { LegalSlug } from "../legal/content";
 
 import "./landing.css";
 
+function toWebpSrc(src: string): string {
+  return src.replace(/\.(jpe?g)$/i, ".webp");
+}
+
+function WebpPicture({
+  alt,
+  ariaHidden,
+  className,
+  decoding = "async",
+  draggable,
+  loading,
+  onClick,
+  src
+}: {
+  alt: string;
+  ariaHidden?: true;
+  className?: string;
+  decoding?: "async" | "auto" | "sync";
+  draggable?: boolean;
+  loading?: "eager" | "lazy";
+  onClick?: (event: ReactMouseEvent<HTMLImageElement>) => void;
+  src: string;
+}) {
+  return (
+    <picture style={{ display: "contents" }}>
+      <source srcSet={toWebpSrc(src)} type="image/webp" />
+      <img
+        alt={alt}
+        aria-hidden={ariaHidden}
+        className={className}
+        decoding={decoding}
+        draggable={draggable}
+        loading={loading}
+        onClick={onClick}
+        src={src}
+      />
+    </picture>
+  );
+}
+
 const WA_BASE = "https://wa.me/60174056993";
 const INTRO_SEEN_KEY = "ekoway-intro-seen";
 
@@ -320,12 +360,26 @@ function delay(seconds: number): CSSProperties {
 }
 
 type LandingViewProps = {
+  cartCount?: number;
+  onOpenAccount?: () => void;
+  onOpenCart?: () => void;
   onOpenShop: (categoryHint?: string) => void;
   onOpenLegal?: (slug: LegalSlug) => void;
+  onPreloadAccount?: () => void;
+  onPreloadCart?: () => void;
   onPrefetchStorefront?: () => void;
 };
 
-export function LandingView({ onOpenShop, onOpenLegal, onPrefetchStorefront }: LandingViewProps) {
+export function LandingView({
+  cartCount = 0,
+  onOpenAccount,
+  onOpenCart,
+  onOpenShop,
+  onOpenLegal,
+  onPreloadAccount,
+  onPreloadCart,
+  onPrefetchStorefront
+}: LandingViewProps) {
   const { lang, t } = useI18n();
   const rootRef = useRef<HTMLDivElement>(null);
   const heroNavRef = useRef<HTMLElement>(null);
@@ -415,17 +469,30 @@ export function LandingView({ onOpenShop, onOpenLegal, onPrefetchStorefront }: L
       // sessionStorage unavailable
     }
     const raf = requestAnimationFrame(() => setIntroState("play"));
-    const tDone = window.setTimeout(() => {
+    const finishIntro = () => {
       setLoaded(true);
       setIntroState("done");
-    }, 1400);
-    const tHero = window.setTimeout(() => setHeroIn(true), 1450);
-    const tGone = window.setTimeout(() => setIntroState("gone"), 2400);
+      setHeroIn(true);
+    };
+    const tDone = window.setTimeout(finishIntro, 450);
+    const tHero = window.setTimeout(() => setHeroIn(true), 480);
+    const tGone = window.setTimeout(() => setIntroState("gone"), 950);
+    const onSkipKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        window.clearTimeout(tDone);
+        window.clearTimeout(tHero);
+        window.clearTimeout(tGone);
+        finishIntro();
+        setIntroState("gone");
+      }
+    };
+    document.addEventListener("keydown", onSkipKey);
     return () => {
       cancelAnimationFrame(raf);
       window.clearTimeout(tDone);
       window.clearTimeout(tHero);
       window.clearTimeout(tGone);
+      document.removeEventListener("keydown", onSkipKey);
     };
   }, [skipIntro]);
 
@@ -531,7 +598,10 @@ export function LandingView({ onOpenShop, onOpenLegal, onPrefetchStorefront }: L
         chars.forEach((c, idx) => {
           const cp = idx / n;
           const local = clamp01((prog - cp * 0.85) / 0.12);
-          c.style.opacity = (0.32 + 0.68 * local).toFixed(3);
+          const nextOpacity = (0.32 + 0.68 * local).toFixed(3);
+          if (c.style.opacity !== nextOpacity) {
+            c.style.opacity = nextOpacity;
+          }
         });
       }
     };
@@ -578,22 +648,35 @@ export function LandingView({ onOpenShop, onOpenLegal, onPrefetchStorefront }: L
     const root = rootRef.current;
     if (!root || prefersReducedMotion() || !window.matchMedia("(pointer: fine)").matches) return;
     const buttons = Array.from(root.querySelectorAll<HTMLElement>(".cta-pill, .btn-solid"));
+    const rects = new WeakMap<HTMLElement, DOMRect>();
+    const onEnter = (event: MouseEvent) => {
+      const btn = event.currentTarget as HTMLElement;
+      rects.set(btn, btn.getBoundingClientRect());
+    };
     const onMove = (event: MouseEvent) => {
       const btn = event.currentTarget as HTMLElement;
-      const rect = btn.getBoundingClientRect();
+      let rect = rects.get(btn);
+      if (!rect) {
+        rect = btn.getBoundingClientRect();
+        rects.set(btn, rect);
+      }
       const dx = (event.clientX - rect.left - rect.width / 2) / rect.width;
       const dy = (event.clientY - rect.top - rect.height / 2) / rect.height;
       btn.style.transform = `translate(${dx * 7}px, ${dy * 5}px)`;
     };
     const onLeave = (event: MouseEvent) => {
-      (event.currentTarget as HTMLElement).style.transform = "";
+      const btn = event.currentTarget as HTMLElement;
+      rects.delete(btn);
+      btn.style.transform = "";
     };
     buttons.forEach((btn) => {
+      btn.addEventListener("mouseenter", onEnter);
       btn.addEventListener("mousemove", onMove);
       btn.addEventListener("mouseleave", onLeave);
     });
     return () => {
       buttons.forEach((btn) => {
+        btn.removeEventListener("mouseenter", onEnter);
         btn.removeEventListener("mousemove", onMove);
         btn.removeEventListener("mouseleave", onLeave);
       });
@@ -965,10 +1048,15 @@ export function LandingView({ onOpenShop, onOpenLegal, onPrefetchStorefront }: L
         <div
           className={`intro ${introState === "play" ? "play" : ""} ${introState === "done" ? "done" : ""}`}
           aria-hidden="true"
+          onClick={() => {
+            setLoaded(true);
+            setHeroIn(true);
+            setIntroState("gone");
+          }}
         >
           <div className="intro-word">
             <span>
-              <img src="/ekoway/ekoway-logo.jpeg" alt="Ekoway logo" />
+              <WebpPicture src="/ekoway/ekoway-logo.jpeg" alt="Ekoway logo" decoding="async" />
             </span>
           </div>
         </div>
@@ -995,7 +1083,7 @@ export function LandingView({ onOpenShop, onOpenLegal, onPrefetchStorefront }: L
 
           <nav className={`nav ${menuOpen ? "open" : ""}`} ref={heroNavRef} aria-label="Primary">
             <a className="brand" href="#top">
-              <img src="/ekoway/ekoway-logo.jpeg" alt="Ekoway logo" />
+              <WebpPicture src="/ekoway/ekoway-logo.jpeg" alt="Ekoway logo" decoding="async" />
               <b>Ekoway</b>
             </a>
             <span className="divider" />
@@ -1015,6 +1103,29 @@ export function LandingView({ onOpenShop, onOpenLegal, onPrefetchStorefront }: L
               </a>
             </div>
             <span className="divider" />
+            {onOpenAccount ? (
+              <button
+                className="nav-action-btn"
+                onClick={onOpenAccount}
+                onFocus={onPreloadAccount}
+                onMouseEnter={onPreloadAccount}
+                type="button"
+              >
+                {t("shop.account")}
+              </button>
+            ) : null}
+            {onOpenCart ? (
+              <button
+                className="nav-action-btn"
+                onClick={onOpenCart}
+                onFocus={onPreloadCart}
+                onMouseEnter={onPreloadCart}
+                type="button"
+              >
+                {t("shop.cart")}
+                {cartCount > 0 ? <span className="nav-cart-badge">{cartCount}</span> : null}
+              </button>
+            ) : null}
             <LangToggle />
             <button
               type="button"
@@ -1043,18 +1154,24 @@ export function LandingView({ onOpenShop, onOpenLegal, onPrefetchStorefront }: L
             <div className="hero-right">
               <p>{t("hero.sub")}</p>
               <div className="hero-actions">
-                <a className="cta-pill" href={waGeneral} target="_blank" rel="noopener noreferrer">
-                  <span>{t("hero.cta")}</span>
-                  <span className="circle">↗</span>
-                </a>
                 <a
-                  className="hero-shop-cta"
+                  className="cta-pill"
                   href="/shop"
                   onClick={handleShopClick()}
                   onFocus={onPrefetchStorefront}
                   onMouseEnter={onPrefetchStorefront}
                 >
-                  <span>{t("landing.shopOnlineCta")}</span> <span className="arr">↗</span>
+                  <span>{t("landing.shopOnlineCta")}</span>
+                  <span className="circle">↗</span>
+                </a>
+                <a
+                  className="cta-pill cta-pill--ghost"
+                  href={waGeneral}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <span>{t("hero.cta")}</span>
+                  <span className="circle">↗</span>
                 </a>
                 <a className="hero-sec" href="#categories">
                   <span>{t("hero.browse")}</span> <span className="arr">↗</span>
@@ -1073,7 +1190,7 @@ export function LandingView({ onOpenShop, onOpenLegal, onPrefetchStorefront }: L
         aria-hidden={!stickyVisible || undefined}
       >
         <a className="brand" href="#top" aria-label="Ekoway Hardware">
-          <img src="/ekoway/ekoway-logo.jpeg" alt="" aria-hidden="true" />
+          <WebpPicture src="/ekoway/ekoway-logo.jpeg" alt="" ariaHidden decoding="async" />
           <b>Ekoway</b>
         </a>
         <div className="links" id="stickyNavLinks" onClick={() => setStickyMenuOpen(false)}>
@@ -1084,6 +1201,29 @@ export function LandingView({ onOpenShop, onOpenLegal, onPrefetchStorefront }: L
           ))}
         </div>
         <div className="nav-sticky-right">
+          {onOpenAccount ? (
+            <button
+              className="nav-action-btn"
+              onClick={onOpenAccount}
+              onFocus={onPreloadAccount}
+              onMouseEnter={onPreloadAccount}
+              type="button"
+            >
+              {t("shop.account")}
+            </button>
+          ) : null}
+          {onOpenCart ? (
+            <button
+              className="nav-action-btn"
+              onClick={onOpenCart}
+              onFocus={onPreloadCart}
+              onMouseEnter={onPreloadCart}
+              type="button"
+            >
+              {t("shop.cart")}
+              {cartCount > 0 ? <span className="nav-cart-badge">{cartCount}</span> : null}
+            </button>
+          ) : null}
           <a
             className="nav-sticky-cta"
             href="/shop"
@@ -1169,7 +1309,7 @@ export function LandingView({ onOpenShop, onOpenLegal, onPrefetchStorefront }: L
                   <div className="cat-row" data-reveal="" style={delay(index * 0.04)} key={row.num}>
                     <a
                       className="cat-row-main"
-                      href="/shop"
+                      href={`/shop?category=${encodeURIComponent(row.shopHint.split("|")[0] ?? "")}`}
                       onClick={handleShopClick(row.shopHint)}
                       onFocus={onPrefetchStorefront}
                       onMouseEnter={onPrefetchStorefront}
@@ -1180,7 +1320,7 @@ export function LandingView({ onOpenShop, onOpenLegal, onPrefetchStorefront }: L
                         <div className="sub">{t(row.sub)}</div>
                       </div>
                       <div className="cat-thumb">
-                        <img src={row.img} alt={label} loading="lazy" decoding="async" />
+                        <WebpPicture src={row.img} alt={label} loading="lazy" decoding="async" />
                       </div>
                     </a>
                     <a
@@ -1219,7 +1359,7 @@ export function LandingView({ onOpenShop, onOpenLegal, onPrefetchStorefront }: L
                     style={delay(index * 0.08)}
                     key={card.brand}
                   >
-                    <img
+                    <WebpPicture
                       className="slot-img"
                       src={card.img}
                       alt={title}
@@ -1240,7 +1380,7 @@ export function LandingView({ onOpenShop, onOpenLegal, onPrefetchStorefront }: L
                       </a>
                       <a
                         className="deal-shop-link"
-                        href="/shop"
+                        href={`/shop?category=${encodeURIComponent(card.shopHint.split("|")[0] ?? "")}`}
                         onClick={handleShopClick(card.shopHint)}
                       >
                         <span>{t("landing.browseInShop")}</span> <span className="arr">↗</span>
@@ -1283,7 +1423,7 @@ export function LandingView({ onOpenShop, onOpenLegal, onPrefetchStorefront }: L
             </div>
             <div className="feat-grid">
               <div className="feat-card media" style={delay(0)}>
-                <img
+                <WebpPicture
                   className="slot-img"
                   src="/ekoway/img/why-ekoway.jpg"
                   alt={t("why.cap")}
@@ -1392,6 +1532,11 @@ export function LandingView({ onOpenShop, onOpenLegal, onPrefetchStorefront }: L
           </div>
 
           <div className="store-gallery">
+            <div className="container store-skip-row">
+              <a className="gallery-skip-link" href="#contact">
+                {t("landing.skipGallery")}
+              </a>
+            </div>
             <div className="store-pin" ref={pinRef}>
               <div className="store-stage" ref={stageRef}>
                 <div className="store-track" ref={trackRef}>
@@ -1403,7 +1548,7 @@ export function LandingView({ onOpenShop, onOpenLegal, onPrefetchStorefront }: L
                         aria-label={`${t(item.cap)} — ${t("landing.enlargePhoto")}`}
                         onClick={(event) => openLightbox(index, event.currentTarget)}
                       >
-                        <img
+                        <WebpPicture
                           src={item.src}
                           alt={t(item.cap)}
                           loading="lazy"
@@ -1577,7 +1722,7 @@ export function LandingView({ onOpenShop, onOpenLegal, onPrefetchStorefront }: L
         </button>
         <div className="lb-stage" onClick={closeLightbox}>
           {shot ? (
-            <img
+            <WebpPicture
               className="lb-img"
               src={shot.src}
               alt={t(shot.cap)}
@@ -1610,7 +1755,7 @@ export function LandingView({ onOpenShop, onOpenLegal, onPrefetchStorefront }: L
         <div className="container">
           <div className="foot-grid">
             <div className="foot-brand">
-              <img
+              <WebpPicture
                 src="/ekoway/ekoway-logo.jpeg"
                 alt="Ekoway logo"
                 loading="lazy"
@@ -1624,16 +1769,22 @@ export function LandingView({ onOpenShop, onOpenLegal, onPrefetchStorefront }: L
             </div>
             <div>
               <div className="label">{t("foot.shop")}</div>
-              <a href="/shop" onClick={handleShopClick("power-tools|tools")}>
+              <a href="/shop?category=power-tools" onClick={handleShopClick("power-tools|tools")}>
                 {t("foot.s1")}
               </a>
-              <a href="/shop" onClick={handleShopClick("paint")}>
+              <a href="/shop?category=paint" onClick={handleShopClick("paint")}>
                 {t("foot.s2")}
               </a>
-              <a href="/shop" onClick={handleShopClick("building-materials")}>
+              <a
+                href="/shop?category=building-materials"
+                onClick={handleShopClick("building-materials")}
+              >
                 {t("foot.s3")}
               </a>
-              <a href="/shop" onClick={handleShopClick("electrical|appliances")}>
+              <a
+                href="/shop?category=electrical"
+                onClick={handleShopClick("electrical|appliances")}
+              >
                 {t("foot.s4")}
               </a>
               <a href="/shop" className="foot-link" onClick={handleShopClick()}>

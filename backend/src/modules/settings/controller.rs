@@ -15,11 +15,19 @@ pub async fn admin_settings(
     State(state): State<AppState>,
     identity: AdminIdentity,
 ) -> Result<Json<Vec<SystemSetting>>, error::HttpError> {
-    permissions::service::ensure_permission(
+    permissions::service::ensure_any_permission(
         &state.pool,
         &identity,
-        permissions::model::ADMIN_SETTINGS_PAGE,
-        permissions::model::PermissionAction::Read,
+        &[
+            (
+                permissions::model::ADMIN_SETTINGS_PAGE,
+                permissions::model::PermissionAction::Read,
+            ),
+            (
+                permissions::model::ADMIN_INVOICES_PAGE,
+                permissions::model::PermissionAction::Read,
+            ),
+        ],
         "setting",
     )
     .await?;

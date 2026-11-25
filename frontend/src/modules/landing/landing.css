@@ -1852,6 +1852,10 @@
   box-shadow: 0 14px 40px -12px rgba(0, 0, 0, 0.7);
   transition: transform 0.35s var(--ease2);
 }
+body:has(.cart-overlay, .support-chat-widget--open) .landing-page .float-wa {
+  opacity: 0;
+  pointer-events: none;
+}
 .landing-page .float-wa svg {
   width: 30px;
   height: 30px;
@@ -2294,5 +2298,109 @@
     width: 40px;
     height: 40px;
     flex: 0 0 40px;
+  }
+}
+
+/* ---------- Ekoway emerald continuity & header/gallery actions ---------- */
+.landing-page {
+  --emerald: #2a6a50;
+  --emerald-soft: rgba(42, 106, 80, 0.28);
+}
+
+.landing-page .nav-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--cream);
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  min-height: 36px;
+  padding: 6px 12px;
+  white-space: nowrap;
+  transition:
+    background 0.2s var(--ease2),
+    border-color 0.2s var(--ease2),
+    transform 0.2s var(--ease2);
+}
+
+.landing-page .nav-action-btn:hover,
+.landing-page .nav-action-btn:focus-visible {
+  background: var(--emerald-soft);
+  border-color: var(--emerald);
+  transform: translateY(-1px);
+}
+
+.landing-page .nav-cart-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--emerald);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.landing-page .cta-pill--ghost {
+  background: rgba(18, 18, 18, 0.72);
+  color: var(--cream);
+  border: 1px solid var(--line);
+  backdrop-filter: blur(8px);
+}
+
+.landing-page .cta-pill--ghost .circle {
+  background: var(--emerald);
+  color: #fff;
+}
+
+.landing-page .cta-pill--ghost:hover {
+  border-color: var(--emerald);
+  background: var(--emerald-soft);
+}
+
+.landing-page .nav-sticky-cta:hover,
+.landing-page .nav-sticky-cta:focus-visible {
+  background: var(--emerald);
+  color: #fff;
+}
+
+.landing-page .store-skip-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 14px;
+}
+
+.landing-page .gallery-skip-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--dim);
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 3px;
+  transition:
+    color 0.2s var(--ease2),
+    border-color 0.2s var(--ease2);
+}
+
+.landing-page .gallery-skip-link:hover,
+.landing-page .gallery-skip-link:focus-visible {
+  color: var(--cream);
+  border-color: var(--emerald);
+}
+
+@media (max-width: 720px) {
+  .landing-page .nav-action-btn {
+    padding: 6px 10px;
+    font-size: 11.5px;
   }
 }

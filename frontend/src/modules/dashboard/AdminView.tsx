@@ -3,12 +3,14 @@ import { Fragment, lazy, Suspense, useEffect, useMemo, useState } from "react";
 import {
   adminTabs,
   canAccess,
+  canAccessTab,
   changePasswordFields,
   type AdminTab,
   type AdminTabGroup,
   type ChangeOwnPasswordFormValues
 } from "../../app/adminHelpers";
-import { EkowayMark } from "../storefront/ShopChrome";
+import { EkowayMark } from "../../shared/components/EkowayMark";
+import "./admin.css";
 import type {
   CreatePromotionInput,
   CreateVoucherInput,
@@ -37,12 +39,15 @@ import type {
   CreateProductInput,
   CreateRoleInput,
   CustomerPortalProfile,
+  GatewayReconciliationResult,
+  GatewayRefundResult,
   Invoice,
   Order,
   Payment,
   PermissionsPayload,
   Product,
   RecordInvoicePaymentInput,
+  RefundPaymentInput,
   Role,
   RolePagePermission,
   SalesRecord,
@@ -56,6 +61,7 @@ import type {
   UpdateOrderFulfillmentInput,
   UpdatePaymentInput,
   UpdateProductInput,
+  UpdateProductStockInput,
   UpdateRoleInput,
   UpdateRolePagePermissionInput,
   UpdateSalesDetailsInput,
@@ -63,6 +69,9 @@ import type {
   UpdateSystemSettingInput
 } from "../../types";
 
+const MfaCard = lazy(() =>
+  import("../admin_users/components/TeamPanel").then((m) => ({ default: m.MfaCard }))
+);
 const TeamPanel = lazy(() =>
   import("../admin_users/components/TeamPanel").then((m) => ({ default: m.TeamPanel }))
 );
@@ -164,8 +173,12 @@ type AdminViewProps = {
   onLoadMoreOrders: () => void;
   onLoadMoreSales: () => void;
   onOpenChangePassword: () => void;
+  onReconcilePayment: (paymentId: number) => Promise<GatewayReconciliationResult>;
   onRecordInvoicePayment: (invoiceId: number, input: RecordInvoicePaymentInput) => Promise<Invoice>;
   onRefreshCatalog: () => Promise<void>;
+  onRefreshData: () => Promise<void>;
+  onRefundPayment: (paymentId: number, input: RefundPaymentInput) => Promise<GatewayRefundResult>;
+  onResetAdminUserMfa?: (userId: number) => Promise<void>;
   onResetAdminUserPassword: (userId: number, input: AdminResetPasswordInput) => Promise<void>;
   onSetAdminUserActive: (userId: number, input: SetAdminUserActiveInput) => Promise<AdminUser>;
   onUpdateAdminOrder: (orderId: number, input: CreateOrderInput) => Promise<Order>;
@@ -181,6 +194,7 @@ type AdminViewProps = {
   onUpdateInvoiceBilling: (invoiceId: number, input: UpdateInvoiceBillingInput) => Promise<Invoice>;
   onUpdatePayment: (paymentId: number, input: UpdatePaymentInput) => Promise<Payment>;
   onUpdateProduct: (productId: number, input: UpdateProductInput) => Promise<Product>;
+  onUpdateProductStock: (productId: number, input: UpdateProductStockInput) => Promise<Product>;
   onUpdatePromotion: (promotionId: number, input: UpdatePromotionInput) => Promise<Promotion>;
   onUpdateOrderFulfillment: (orderId: number, input: UpdateOrderFulfillmentInput) => Promise<Order>;
   onUpdateRole: (roleId: number, input: UpdateRoleInput) => Promise<Role>;
@@ -190,10 +204,20 @@ type AdminViewProps = {
   onUpdateSystemSetting: (key: string, input: UpdateSystemSettingInput) => Promise<SystemSetting>;
   onUpdateVoucher: (voucherId: number, input: UpdateVoucherInput) => Promise<Voucher>;
   onVoidInvoice: (invoiceId: number) => Promise<Invoice>;
+  operationalInvoices: Invoice[];
+  operationalOrders: Order[];
   orders: Order[];
+  ordersSearchQuery?: string;
+  onOrdersSearchQueryChange?: (q: string) => void;
   payments: Payment[];
   invoices: Invoice[];
+  invoicesSearchQuery?: string;
+  onInvoicesSearchQueryChange?: (q: string) => void;
   sales: SalesRecord[];
+  salesSearchQuery?: string;
+  onSalesSearchQueryChange?: (q: string) => void;
+  customerProfilesSearchQuery?: string;
+  onCustomerProfilesSearchQueryChange?: (q: string) => void;
   salesSummary: SalesSummaryPayload | null;
   systemSettings: SystemSetting[];
   permissions: PermissionsPayload | null;
@@ -253,8 +277,12 @@ export function AdminView({
   onLoadMoreOrders,
   onLoadMoreSales,
   onOpenChangePassword,
+  onReconcilePayment,
   onRecordInvoicePayment,
   onRefreshCatalog,
+  onRefreshData,
+  onRefundPayment,
+  onResetAdminUserMfa,
   onResetAdminUserPassword,
   onSetAdminUserActive,
   onUpdateAdminOrder,
@@ -264,6 +292,7 @@ export function AdminView({
   onUpdateInvoiceBilling,
   onUpdatePayment,
   onUpdateProduct,
+  onUpdateProductStock,
   onUpdatePromotion,
   onUpdateOrderFulfillment,
   onUpdateRole,
@@ -273,10 +302,20 @@ export function AdminView({
   onUpdateSystemSetting,
   onUpdateVoucher,
   onVoidInvoice,
+  operationalInvoices,
+  operationalOrders,
   orders,
+  ordersSearchQuery,
+  onOrdersSearchQueryChange,
   payments,
   invoices,
+  invoicesSearchQuery,
+  onInvoicesSearchQueryChange,
   sales,
+  salesSearchQuery,
+  onSalesSearchQueryChange,
+  customerProfilesSearchQuery,
+  onCustomerProfilesSearchQueryChange,
   salesSummary,
   systemSettings,
   permissions,
@@ -286,41 +325,92 @@ export function AdminView({
 }: AdminViewProps) {
   const { notify, notifyError } = useNotifications();
   const [permissionEditorRoleId, setPermissionEditorRoleId] = useState<number | null>(activeRoleId);
+  const [selectedOrderIdsFilter, setSelectedOrderIdsFilter] = useState<number[] | null>(null);
   const [changePasswordForm, setChangePasswordForm] = useState<ChangeOwnPasswordFormValues>({
     current_password: "",
     new_password: "",
     confirm_password: ""
   });
   const [isSavingChangePassword, setIsSavingChangePassword] = useState(false);
+  const [isMfaModalOpen, setIsMfaModalOpen] = useState(false);
+  const [mfaStatusVersion, setMfaStatusVersion] = useState(0);
+  const [isRefreshingData, setIsRefreshingData] = useState(false);
   const [teamLogQuery, setTeamLogQuery] = useState("");
   const activeRole =
     currentAdmin?.role ?? permissions?.roles.find((role) => role.id === activeRoleId) ?? null;
-  const canReadCatalog = canAccess(permissions, activeRoleId, "admin-catalog", "read");
-  const canCreateCatalog = canAccess(permissions, activeRoleId, "admin-catalog", "create");
-  const canUpdateCatalog = canAccess(permissions, activeRoleId, "admin-catalog", "update");
-  const canDeleteCatalog = canAccess(permissions, activeRoleId, "admin-catalog", "delete");
-  const canCreateCustomers = canAccess(permissions, activeRoleId, "admin-customers", "create");
-  const canUpdateCustomers = canAccess(permissions, activeRoleId, "admin-customers", "update");
-  const canDeleteCustomers = canAccess(permissions, activeRoleId, "admin-customers", "delete");
-  const canReadSupport = canAccess(permissions, activeRoleId, "admin-support", "read");
-  const canUpdateSupport = canAccess(permissions, activeRoleId, "admin-support", "update");
-  const canCreateOrders = canAccess(permissions, activeRoleId, "admin-orders", "create");
-  const canUpdateOrders = canAccess(permissions, activeRoleId, "admin-orders", "update");
-  const canDeleteOrders = canAccess(permissions, activeRoleId, "admin-orders", "delete");
-  const canCreatePayments = canAccess(permissions, activeRoleId, "admin-payments", "create");
-  const canUpdatePayments = canAccess(permissions, activeRoleId, "admin-payments", "update");
-  const canDeletePayments = canAccess(permissions, activeRoleId, "admin-payments", "delete");
-  const canUpdateSales = canAccess(permissions, activeRoleId, "admin-sales", "update");
-  const canCreateInvoices = canAccess(permissions, activeRoleId, "admin-invoices", "create");
-  const canUpdateInvoices = canAccess(permissions, activeRoleId, "admin-invoices", "update");
-  const canUpdateSettings = canAccess(permissions, activeRoleId, "admin-settings", "update");
-  const canCreateCampaigns = canAccess(permissions, activeRoleId, "admin-campaigns", "create");
-  const canUpdateCampaigns = canAccess(permissions, activeRoleId, "admin-campaigns", "update");
-  const canDeleteCampaigns = canAccess(permissions, activeRoleId, "admin-campaigns", "delete");
-  const canRunOperationsSync = canAccess(permissions, activeRoleId, "admin-overview", "update");
-  const canCreateAdminUsers = canAccess(permissions, activeRoleId, "admin-permissions", "create");
-  const canUpdateAdminUsers = canAccess(permissions, activeRoleId, "admin-permissions", "update");
-  const canDeleteAdminUsers = canAccess(permissions, activeRoleId, "admin-permissions", "delete");
+  const allowWrite = !demoMode;
+  const canCreateCatalog =
+    allowWrite && canAccess(permissions, activeRoleId, "admin-catalog", "create");
+  const canReadCatalog = demoMode || canAccess(permissions, activeRoleId, "admin-catalog", "read");
+  const canReadInventory =
+    demoMode || canReadCatalog || canAccess(permissions, activeRoleId, "admin-inventory", "read");
+  const canUpdateCatalog =
+    allowWrite && canAccess(permissions, activeRoleId, "admin-catalog", "update");
+  const canUpdateInventory =
+    allowWrite &&
+    (canUpdateCatalog || canAccess(permissions, activeRoleId, "admin-inventory", "update"));
+  const canDeleteCatalog =
+    allowWrite && canAccess(permissions, activeRoleId, "admin-catalog", "delete");
+  const canCreateCustomers =
+    allowWrite && canAccess(permissions, activeRoleId, "admin-customers", "create");
+  const canUpdateCustomers =
+    allowWrite && canAccess(permissions, activeRoleId, "admin-customers", "update");
+  const canDeleteCustomers =
+    allowWrite && canAccess(permissions, activeRoleId, "admin-customers", "delete");
+  const canReadSupport = demoMode || canAccess(permissions, activeRoleId, "admin-support", "read");
+  const canUpdateSupport =
+    allowWrite && canAccess(permissions, activeRoleId, "admin-support", "update");
+  const canReadOrders = demoMode || canAccess(permissions, activeRoleId, "admin-orders", "read");
+  const canReadFulfillment =
+    demoMode || canReadOrders || canAccess(permissions, activeRoleId, "admin-fulfillment", "read");
+  const canCreateOrders =
+    allowWrite && canAccess(permissions, activeRoleId, "admin-orders", "create");
+  const canUpdateOrders =
+    allowWrite && canAccess(permissions, activeRoleId, "admin-orders", "update");
+  const canUpdateFulfillment =
+    allowWrite &&
+    (canUpdateOrders || canAccess(permissions, activeRoleId, "admin-fulfillment", "update"));
+  const canDeleteOrders =
+    allowWrite && canAccess(permissions, activeRoleId, "admin-orders", "delete");
+  const canReadPayments =
+    demoMode || canAccess(permissions, activeRoleId, "admin-payments", "read");
+  const canCreatePayments =
+    allowWrite && canAccess(permissions, activeRoleId, "admin-payments", "create");
+  const canUpdatePayments =
+    allowWrite && canAccess(permissions, activeRoleId, "admin-payments", "update");
+  const canDeletePayments =
+    allowWrite && canAccess(permissions, activeRoleId, "admin-payments", "delete");
+  const canReadSales = demoMode || canAccess(permissions, activeRoleId, "admin-sales", "read");
+  const canUpdateSales =
+    allowWrite && canAccess(permissions, activeRoleId, "admin-sales", "update");
+  const canCreateInvoices =
+    allowWrite && canAccess(permissions, activeRoleId, "admin-invoices", "create");
+  const canUpdateInvoices =
+    allowWrite && canAccess(permissions, activeRoleId, "admin-invoices", "update");
+  const canUpdateSettings =
+    allowWrite && canAccess(permissions, activeRoleId, "admin-settings", "update");
+  const canCreateCampaigns =
+    allowWrite && canAccess(permissions, activeRoleId, "admin-campaigns", "create");
+  const canUpdateCampaigns =
+    allowWrite && canAccess(permissions, activeRoleId, "admin-campaigns", "update");
+  const canDeleteCampaigns =
+    allowWrite && canAccess(permissions, activeRoleId, "admin-campaigns", "delete");
+  const canCreateAdminUsers =
+    allowWrite && canAccess(permissions, activeRoleId, "admin-permissions", "create");
+
+  const handleRefreshData = async () => {
+    if (demoMode || isRefreshingData) return;
+    setIsRefreshingData(true);
+    try {
+      await onRefreshData();
+    } finally {
+      setIsRefreshingData(false);
+    }
+  };
+  const canUpdateAdminUsers =
+    allowWrite && canAccess(permissions, activeRoleId, "admin-permissions", "update");
+  const canDeleteAdminUsers =
+    allowWrite && canAccess(permissions, activeRoleId, "admin-permissions", "delete");
 
   const resetChangePasswordForm = () => {
     setChangePasswordForm({
@@ -399,21 +489,31 @@ export function AdminView({
         ? permissionEditorRoleId
         : permissions.roles[0].id;
 
-  useEffect(() => {
-    const currentTab = adminTabs.find((item) => item.tab === adminTab);
+  const readableTabs = useMemo(
+    () =>
+      adminTabs.filter((item) => demoMode || canAccessTab(permissions, activeRoleId, item, "read")),
+    [activeRoleId, demoMode, permissions]
+  );
+  const currentTabConfig = adminTabs.find((item) => item.tab === adminTab);
+  const canReadCurrentTab = Boolean(
+    currentTabConfig &&
+    (demoMode || canAccessTab(permissions, activeRoleId, currentTabConfig, "read"))
+  );
 
-    if (!currentTab || canAccess(permissions, activeRoleId, currentTab.pageSlug, "read")) {
+  useEffect(() => {
+    if (demoMode || !permissions) {
       return;
     }
 
-    const nextTab = adminTabs.find((item) =>
-      canAccess(permissions, activeRoleId, item.pageSlug, "read")
-    );
+    if (canReadCurrentTab) {
+      return;
+    }
 
-    if (nextTab) {
+    const nextTab = readableTabs[0];
+    if (nextTab && nextTab.tab !== adminTab) {
       onChangeTab(nextTab.tab);
     }
-  }, [activeRoleId, adminTab, onChangeTab, permissions]);
+  }, [adminTab, canReadCurrentTab, demoMode, onChangeTab, permissions, readableTabs]);
 
   return (
     <main className="admin-layout">
@@ -421,8 +521,8 @@ export function AdminView({
         <div className="admin-brand">
           <EkowayMark compact />
           <div>
-            <p className="eyebrow">Internal Retail Tools</p>
-            <h1>OPT Console</h1>
+            <p className="eyebrow">Ekoway Hardware · 永光五金</p>
+            <h1>Ekoway Console</h1>
           </div>
         </div>
 
@@ -436,8 +536,10 @@ export function AdminView({
             return (
               <Fragment key={group}>
                 <span className="admin-nav-group">{group}</span>
-                {groupTabs.map(({ tab, label, pageSlug }) => {
-                  const canReadTab = canAccess(permissions, activeRoleId, pageSlug, "read");
+                {groupTabs.map((item) => {
+                  const { tab, label } = item;
+                  const canReadTab =
+                    demoMode || canAccessTab(permissions, activeRoleId, item, "read");
 
                   return (
                     <button
@@ -468,9 +570,18 @@ export function AdminView({
           ) : null}
           {demoMode ? <span className="status-pill warning">Fallback</span> : null}
           {!demoMode ? (
-            <button className="outline-button" onClick={onOpenChangePassword} type="button">
-              Change Password
-            </button>
+            <>
+              <button className="outline-button" onClick={onOpenChangePassword} type="button">
+                Change Password
+              </button>
+              <button
+                className="outline-button"
+                onClick={() => setIsMfaModalOpen(true)}
+                type="button"
+              >
+                Two-Factor Auth
+              </button>
+            </>
           ) : null}
         </div>
 
@@ -495,9 +606,18 @@ export function AdminView({
           </div>
           <div className="admin-mobile-account-actions">
             {!demoMode ? (
-              <button className="outline-button" onClick={onOpenChangePassword} type="button">
-                Password
-              </button>
+              <>
+                <button className="outline-button" onClick={onOpenChangePassword} type="button">
+                  Password
+                </button>
+                <button
+                  className="outline-button"
+                  onClick={() => setIsMfaModalOpen(true)}
+                  type="button"
+                >
+                  2FA
+                </button>
+              </>
             ) : null}
             <button className="outline-button" onClick={onBackToStore} type="button">
               Storefront
@@ -519,11 +639,11 @@ export function AdminView({
             <div className="admin-actions">
               <button
                 className="solid-button"
-                disabled={!canRunOperationsSync || !canReadCatalog}
-                onClick={() => void onRefreshCatalog()}
+                disabled={demoMode || isRefreshingData}
+                onClick={() => void handleRefreshData()}
                 type="button"
               >
-                Refresh data
+                {isRefreshingData ? "Refreshing..." : "Refresh data"}
               </button>
             </div>
           </header>
@@ -542,58 +662,106 @@ export function AdminView({
             </div>
           }
         >
-          {adminTab === "overview" ? (
+          {!demoMode && readableTabs.length === 0 ? (
+            <section className="admin-section active">
+              <article className="dashboard-panel">
+                <p className="eyebrow">Access restricted</p>
+                <h3>No workspace tabs assigned to your role</h3>
+                <p>
+                  Your administrator role currently has no readable workspace pages. Ask a Super
+                  Admin to grant page access or return to the storefront.
+                </p>
+              </article>
+            </section>
+          ) : null}
+
+          {adminTab === "overview" && canReadCurrentTab ? (
             <OperationsConsole
               activity={activityFeed}
-              canRefresh={canRunOperationsSync && canReadCatalog}
+              canCreateOrders={canCreateOrders}
+              canReadOrders={canReadFulfillment}
+              canReadPayments={canReadPayments}
+              canRefresh={!demoMode && !isRefreshingData}
+              canUpdateOrders={canUpdateFulfillment}
               dashboard={dashboard}
               demoMode={demoMode}
-              onOpenFulfillment={() => onChangeTab("fulfillment")}
-              onOpenOrders={() => onChangeTab("orders")}
-              onOpenPayments={() => onChangeTab("payments")}
-              onRefresh={onRefreshCatalog}
-              orders={orders}
+              onOpenFulfillment={canReadFulfillment ? () => onChangeTab("fulfillment") : undefined}
+              onOpenOrders={
+                canReadOrders
+                  ? () => {
+                      onOrdersSearchQueryChange?.("");
+                      setSelectedOrderIdsFilter(null);
+                      onChangeTab("orders");
+                    }
+                  : undefined
+              }
+              onOpenPayments={canReadPayments ? () => onChangeTab("payments") : undefined}
+              onOpenSelectedOrders={
+                canReadOrders
+                  ? (orderIds) => {
+                      onOrdersSearchQueryChange?.("");
+                      setSelectedOrderIdsFilter(orderIds);
+                      onChangeTab("orders");
+                    }
+                  : undefined
+              }
+              onRefresh={() => void handleRefreshData()}
+              onUpdateOrderFulfillment={onUpdateOrderFulfillment}
+              orders={operationalOrders}
               payments={payments}
             />
           ) : null}
 
-          {adminTab === "inventory" ? (
+          {adminTab === "inventory" && canReadCurrentTab ? (
             <CatalogPanel
               canCreate={canCreateCatalog}
               canDelete={canDeleteCatalog}
-              canUpdate={canUpdateCatalog}
+              canUpdate={canUpdateInventory}
+              canUpdateProduct={canUpdateCatalog}
+              canUpdateStock={canUpdateInventory}
               categories={categories}
               onCreateCategory={onCreateCategory}
               onCreateProduct={onCreateProduct}
               onDeleteCategory={onDeleteCategory}
               onDeleteProduct={onDeleteProduct}
               onRefreshCatalog={onRefreshCatalog}
+              onSwitchTab={canReadCatalog ? onChangeTab : undefined}
               onUpdateCategory={onUpdateCategory}
               onUpdateProduct={onUpdateProduct}
+              onUpdateProductStock={onUpdateProductStock}
               products={products}
               variant="inventory"
             />
           ) : null}
 
-          {adminTab === "fulfillment" ? (
+          {adminTab === "fulfillment" && canReadCurrentTab ? (
             <OrderControlPanel
               canCreate={canCreateOrders}
               canDelete={canDeleteOrders}
-              canUpdate={canUpdateOrders}
+              canSwitchToOrdersOrFulfillment={canReadOrders}
+              canSwitchToSales={canReadSales}
+              canUpdate={canUpdateFulfillment}
+              canUpdateFulfillment={canUpdateFulfillment}
+              canUpdateOrder={canUpdateOrders}
               hasMore={hasMoreOrders}
               isLoadingMore={isLoadingMoreOrders}
+              onClearSelectedOrderIdsFilter={() => setSelectedOrderIdsFilter(null)}
               onCreateOrder={onCreateAdminOrder}
               onDeleteOrder={onDeleteAdminOrder}
               onLoadMore={onLoadMoreOrders}
+              onSearchQueryChange={onOrdersSearchQueryChange}
+              onSwitchTab={onChangeTab}
               onUpdateOrder={onUpdateAdminOrder}
               onUpdateFulfillment={onUpdateOrderFulfillment}
               orders={orders}
               products={products}
+              searchQuery={ordersSearchQuery}
+              selectedOrderIdsFilter={selectedOrderIdsFilter}
               variant="fulfillment"
             />
           ) : null}
 
-          {adminTab === "campaigns" ? (
+          {adminTab === "campaigns" && canReadCurrentTab ? (
             <OfferManagementPanel
               canCreate={canCreateCampaigns}
               canDelete={canDeleteCampaigns}
@@ -610,24 +778,28 @@ export function AdminView({
             />
           ) : null}
 
-          {adminTab === "catalog" ? (
+          {adminTab === "catalog" && canReadCurrentTab ? (
             <CatalogPanel
               canCreate={canCreateCatalog}
               canDelete={canDeleteCatalog}
               canUpdate={canUpdateCatalog}
+              canUpdateProduct={canUpdateCatalog}
+              canUpdateStock={canUpdateInventory}
               categories={categories}
               onCreateCategory={onCreateCategory}
               onCreateProduct={onCreateProduct}
               onDeleteCategory={onDeleteCategory}
               onDeleteProduct={onDeleteProduct}
               onRefreshCatalog={onRefreshCatalog}
+              onSwitchTab={canReadInventory ? onChangeTab : undefined}
               onUpdateCategory={onUpdateCategory}
               onUpdateProduct={onUpdateProduct}
+              onUpdateProductStock={onUpdateProductStock}
               products={products}
             />
           ) : null}
 
-          {adminTab === "customers" ? (
+          {adminTab === "customers" && canReadCurrentTab ? (
             <CustomerPortalPanel
               canCreate={canCreateCustomers}
               canDelete={canDeleteCustomers}
@@ -637,64 +809,80 @@ export function AdminView({
               onCreateCustomerPortalProfile={onCreateCustomerPortalProfile}
               onDeleteCustomerPortalProfile={onDeleteCustomerPortalProfile}
               onLoadMore={onLoadMoreCustomerProfiles}
+              onSearchQueryChange={onCustomerProfilesSearchQueryChange}
               onUpdateCustomerPortalProfile={onUpdateCustomerPortalProfile}
-              orders={orders}
+              orders={operationalOrders}
               profiles={customerProfiles}
+              searchQuery={customerProfilesSearchQuery}
             />
           ) : null}
 
-          {adminTab === "support" && canReadSupport ? (
+          {adminTab === "support" && canReadCurrentTab && canReadSupport ? (
             <SupportInboxPanel
               canUpdate={canUpdateSupport}
               currentAdminUserId={currentAdmin?.user.id ?? null}
             />
           ) : null}
 
-          {adminTab === "orders" ? (
+          {adminTab === "orders" && canReadCurrentTab ? (
             <OrderControlPanel
               canCreate={canCreateOrders}
               canDelete={canDeleteOrders}
+              canSwitchToOrdersOrFulfillment={canReadFulfillment}
+              canSwitchToSales={canReadSales}
               canUpdate={canUpdateOrders}
+              canUpdateFulfillment={canUpdateFulfillment}
+              canUpdateOrder={canUpdateOrders}
               hasMore={hasMoreOrders}
               isLoadingMore={isLoadingMoreOrders}
+              onClearSelectedOrderIdsFilter={() => setSelectedOrderIdsFilter(null)}
               onCreateOrder={onCreateAdminOrder}
               onDeleteOrder={onDeleteAdminOrder}
               onLoadMore={onLoadMoreOrders}
+              onSearchQueryChange={onOrdersSearchQueryChange}
+              onSwitchTab={onChangeTab}
               onUpdateOrder={onUpdateAdminOrder}
               onUpdateFulfillment={onUpdateOrderFulfillment}
               orders={orders}
               products={products}
+              searchQuery={ordersSearchQuery}
+              selectedOrderIdsFilter={selectedOrderIdsFilter}
             />
           ) : null}
 
-          {adminTab === "payments" ? (
+          {adminTab === "payments" && canReadCurrentTab ? (
             <PaymentManagementPanel
               canCreate={canCreatePayments}
               canDelete={canDeletePayments}
               canUpdate={canUpdatePayments}
               onCreatePayment={onCreatePayment}
               onDeletePayment={onDeletePayment}
+              onReconcilePayment={onReconcilePayment}
+              onRefundPayment={onRefundPayment}
               onUpdatePayment={onUpdatePayment}
-              orders={orders}
+              orders={operationalOrders}
               payments={payments}
             />
           ) : null}
 
-          {adminTab === "sales" ? (
+          {adminTab === "sales" && canReadCurrentTab ? (
             <SalesPanel
               canUpdate={canUpdateSales}
               hasMore={hasMoreSales}
               isLoadingMore={isLoadingMoreSales}
               onLoadMore={onLoadMoreSales}
+              onSearchQueryChange={onSalesSearchQueryChange}
               onUpdateSalesDetails={onUpdateSalesDetails}
               onUpdateSalesStatus={onUpdateSalesStatus}
               sales={sales}
+              searchQuery={salesSearchQuery}
               summary={salesSummary}
             />
           ) : null}
 
-          {adminTab === "invoices" ? (
+          {adminTab === "invoices" && canReadCurrentTab ? (
             <InvoicesPanel
+              allInvoices={operationalInvoices}
               canCreate={canCreateInvoices}
               canUpdate={canUpdateInvoices}
               hasMore={hasMoreInvoices}
@@ -704,14 +892,16 @@ export function AdminView({
               onExportAutoCountInvoices={onExportAutoCountInvoices}
               onLoadMore={onLoadMoreInvoices}
               onRecordInvoicePayment={onRecordInvoicePayment}
+              onSearchQueryChange={onInvoicesSearchQueryChange}
               onUpdateInvoiceBilling={onUpdateInvoiceBilling}
               onVoidInvoice={onVoidInvoice}
-              orders={orders}
+              orders={operationalOrders}
+              searchQuery={invoicesSearchQuery}
               settings={systemSettings}
             />
           ) : null}
 
-          {adminTab === "settings" ? (
+          {adminTab === "settings" && canReadCurrentTab ? (
             <SettingsPanel
               canUpdate={canUpdateSettings}
               onUpdateSetting={onUpdateSystemSetting}
@@ -719,10 +909,12 @@ export function AdminView({
             />
           ) : null}
 
-          {adminTab === "permissions" ? (
+          {adminTab === "permissions" && canReadCurrentTab ? (
             <>
               <PermissionsPanel
                 activeRoleId={effectivePermissionEditorRoleId}
+                actorIsSuperAdmin={!demoMode && Boolean(activeRole?.is_super_admin)}
+                actorRoleId={demoMode ? null : activeRoleId}
                 canCreate={canCreateAdminUsers}
                 canDelete={canDeleteAdminUsers}
                 canUpdate={canUpdateAdminUsers}
@@ -734,20 +926,27 @@ export function AdminView({
                 permissions={permissions}
               />
               <TeamPanel
+                actorRoleId={demoMode ? null : activeRoleId}
                 canCreate={canCreateAdminUsers}
+                canResetMfa={!demoMode && Boolean(activeRole?.is_super_admin)}
                 canUpdate={canUpdateAdminUsers}
                 currentUserId={currentAdmin?.user.id ?? -1}
+                demoMode={demoMode}
+                mfaStatusVersion={mfaStatusVersion}
                 onCreateUser={onCreateAdminUser}
+                onMfaChanged={() => setMfaStatusVersion((version) => version + 1)}
+                onResetUserMfa={onResetAdminUserMfa}
                 onResetUserPassword={onResetAdminUserPassword}
                 onSetUserActive={onSetAdminUserActive}
                 onUpdateUserProfile={onUpdateAdminUserProfile}
+                permissions={permissions}
                 roles={permissions?.roles ?? []}
                 users={adminUsers}
               />
             </>
           ) : null}
 
-          {adminTab === "team-log" ? (
+          {adminTab === "team-log" && canReadCurrentTab ? (
             <section className="dashboard-panel activity-feed" aria-labelledby="team-log-title">
               <div className="panel-header">
                 <div>
@@ -815,6 +1014,20 @@ export function AdminView({
           ) : null}
         </Suspense>
       </section>
+
+      <RecordModal
+        eyebrow="Account security"
+        isOpen={isMfaModalOpen && !demoMode}
+        onClose={() => setIsMfaModalOpen(false)}
+        title="Two-Factor Authentication"
+      >
+        <Suspense fallback={<div className="admin-panel-skeleton">Loading security controls…</div>}>
+          <MfaCard
+            onChanged={() => setMfaStatusVersion((version) => version + 1)}
+            statusVersion={mfaStatusVersion}
+          />
+        </Suspense>
+      </RecordModal>
 
       <RecordModal
         eyebrow="Account security"

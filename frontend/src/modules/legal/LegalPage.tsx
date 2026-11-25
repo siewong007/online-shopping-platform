@@ -2,8 +2,8 @@ import { type MouseEvent, useEffect } from "react";
 
 import { useI18n } from "../../i18n/LanguageContext";
 import type { TranslationKey } from "../../i18n/translations";
-import { PublicSiteChrome } from "../storefront/ShopChrome";
-import { LEGAL_DOCUMENTS, type LegalSlug } from "./content";
+import { PublicSiteChrome } from "../../shared/components/PublicSiteChrome";
+import { getLegalDocument, type LegalSlug } from "./content";
 
 type LegalPageProps = {
   onBack: () => void;
@@ -27,8 +27,8 @@ function isPlainLeftClick(event: MouseEvent<HTMLAnchorElement>): boolean {
 
 /** Static policy page. Content lives in ./content.ts so the prose is editable in one place. */
 export function LegalPage({ onBack, onHome, onOpenLegal, onPrefetchShop, slug }: LegalPageProps) {
-  const { t } = useI18n();
-  const document = LEGAL_DOCUMENTS[slug];
+  const { lang, t } = useI18n();
+  const document = getLegalDocument(slug, lang);
 
   useEffect(() => {
     window.scrollTo(0, 0);

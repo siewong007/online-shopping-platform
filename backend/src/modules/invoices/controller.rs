@@ -34,7 +34,7 @@ pub async fn admin_invoices(
     )
     .await?;
 
-    service::fetch_invoices(&state.pool, query.limit, query.before)
+    service::fetch_invoices(&state.pool, query.limit, query.before, query.q.as_deref())
         .await
         .map(Json)
         .map_err(|error| error::map_admin_query_error("admin invoices query failed", error))

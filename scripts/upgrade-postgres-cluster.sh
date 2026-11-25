@@ -41,6 +41,7 @@
 # docs/postgres-cluster-upgrade-runbook.md) or the next automated deploy will
 # recreate the old-version container again.
 set -Eeuo pipefail
+umask 077
 
 readonly P="[online-shopping-pg-upgrade]"
 log() { printf '%s %s\n' "$P" "$*"; }
@@ -67,6 +68,8 @@ STAGE="preflight"
 
 usage() { die "usage: $0 <target-tag> [--yes]  (e.g. $0 19beta3)"; }
 [[ -n "$TARGET_TAG" ]] || usage
+[[ "$TARGET_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] \
+  || die "invalid target Postgres image tag: $TARGET_TAG"
 [[ "$CONFIRMED" == "--yes" || -z "$CONFIRMED" ]] || usage
 
 wait_healthy() {
@@ -90,11 +93,16 @@ rollback() {
     cp "$COMPOSE_BAK" "$COMPOSE_FILE"
     log "restored $COMPOSE_FILE from $COMPOSE_BAK"
   fi
-  docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
   if [[ -n "$COMPOSE_BAK" ]]; then
     # Only after the tag flip is the volume a fresh, disposable cluster; before
     # that it still holds the only copy of the original data.
+    docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
     docker volume rm "$VOLUME" >/dev/null 2>&1 || true
+    docker volume create \
+      --label "com.docker.compose.project=$PROJECT_NAME" \
+      --label "com.docker.compose.volume=postgres_data" \
+      "$VOLUME" >/dev/null 2>&1 \
+      || { log "CRITICAL: could not recreate compose-labeled volume $VOLUME"; manual_rescue; return 1; }
     if [[ -n "$SNAPSHOT" && -f "$SNAPSHOT" ]]; then
       docker run --rm -v "$VOLUME:/var/lib/postgresql" -v "$APP_DIR:/src:ro" \
         "$SNAPSHOT_IMAGE" tar xzf "/src/$(basename "$SNAPSHOT")" -C /var/lib/postgresql \
@@ -102,8 +110,6 @@ rollback() {
     else
       log "CRITICAL: snapshot archive missing"; manual_rescue; return 1
     fi
-  fi
-  if [[ -n "$COMPOSE_BAK" ]]; then
     docker compose --project-name "$PROJECT_NAME" --project-directory "$APP_DIR" --file "$COMPOSE_FILE" up -d \
       >/dev/null 2>&1 || { log "CRITICAL: could not restart the old stack"; manual_rescue; return 1; }
   else
@@ -122,13 +128,17 @@ manual_rescue() {
   cat >&2 <<RESCUE
 
 AUTOMATIC ROLLBACK FAILED. Manual recovery, as root on this host:
-  cp ${COMPOSE_BAK:-$COMPOSE_FILE.bak-*} $COMPOSE_FILE
-  docker rm -f $CONTAINER
-  docker volume rm $VOLUME
-  docker run --rm -v $VOLUME:/var/lib/postgresql -v $APP_DIR:/src:ro \\
-    busybox tar xzf /src/$(basename "${SNAPSHOT:-UNKNOWN}") -C /var/lib/postgresql
-  docker compose --project-name $PROJECT_NAME --project-directory $APP_DIR --file $COMPOSE_FILE up -d
-Then watch: docker inspect -f '{{.State.Health.Status}}' $CONTAINER
+  cp "${COMPOSE_BAK:-$COMPOSE_FILE.bak-*}" "$COMPOSE_FILE"
+  docker rm -f "$CONTAINER"
+  docker volume rm "$VOLUME"
+  docker volume create \\
+    --label "com.docker.compose.project=$PROJECT_NAME" \\
+    --label "com.docker.compose.volume=postgres_data" \\
+    "$VOLUME"
+  docker run --rm -v "$VOLUME:/var/lib/postgresql" -v "$APP_DIR:/src:ro" \\
+    "$SNAPSHOT_IMAGE" tar xzf "/src/$(basename "${SNAPSHOT:-UNKNOWN}")" -C /var/lib/postgresql
+  docker compose --project-name "$PROJECT_NAME" --project-directory "$APP_DIR" --file "$COMPOSE_FILE" up -d
+Then watch: docker inspect -f '{{.State.Health.Status}}' "$CONTAINER"
 RESCUE
 }
 
@@ -152,7 +162,8 @@ export IMAGE_TAG
 docker compose --project-name "$PROJECT_NAME" --project-directory "$APP_DIR" --file "$COMPOSE_FILE" config >/dev/null \
   || die "docker compose config failed for $COMPOSE_FILE"
 [[ -d "$APP_DIR/backups" ]] || die "layout unexpected: $APP_DIR/backups missing"
-[[ ! -e "$APP_DIR/deploy.lock" ]] || die "a deploy appears to be in progress ($APP_DIR/deploy.lock)"
+exec 9>"$APP_DIR/deploy.lock"
+flock -n 9 || die "a deploy appears to be in progress ($APP_DIR/deploy.lock)"
 docker inspect "$CONTAINER" >/dev/null 2>&1 || die "container $CONTAINER not found or not created"
 
 VOLUME="$(docker inspect "$CONTAINER" --format \
@@ -160,7 +171,7 @@ VOLUME="$(docker inspect "$CONTAINER" --format \
 [[ -n "$VOLUME" ]] || die "could not resolve the postgres data volume from $CONTAINER"
 docker volume inspect "$VOLUME" >/dev/null 2>&1 || die "volume $VOLUME not found"
 
-CURRENT_TAG="$(awk '$1 == "image:" && $2 ~ /^postgres:/ { sub(/^postgres:/, "", $2); print; exit }' "$COMPOSE_FILE")"
+CURRENT_TAG="$(awk '$1 == "image:" && $2 ~ /^postgres:/ { sub(/^postgres:/, "", $2); print $2; exit }' "$COMPOSE_FILE")"
 [[ -n "$CURRENT_TAG" ]] || die "could not parse the postgres image tag from $COMPOSE_FILE"
 SNAPSHOT="$APP_DIR/pgdata-$CURRENT_TAG-$TS.tar.gz"
 [[ "$CURRENT_TAG" != "$TARGET_TAG" ]] || die "compose already pins postgres:$TARGET_TAG - nothing to upgrade"
@@ -198,8 +209,10 @@ log "taking a consistent dump of $DATABASE..."
 docker exec "$CONTAINER" pg_dump -Fc -U "$DB_USER" "$DATABASE" > "$WORK_DIR/db.dump"
 DUMP_BYTES="$(wc -c < "$WORK_DIR/db.dump")"
 (( DUMP_BYTES > 4096 )) || die "dump is only ${DUMP_BYTES} bytes; refusing to continue"
-docker exec -i "$CONTAINER" pg_restore -l < "$WORK_DIR/db.dump" | grep -q "TABLE DATA" \
+docker exec -i "$CONTAINER" pg_restore -l < "$WORK_DIR/db.dump" > "$WORK_DIR/toc.list"
+grep -q "TABLE DATA" "$WORK_DIR/toc.list" \
   || die "dump listing shows no TABLE DATA; refusing to continue"
+rm -f "$WORK_DIR/toc.list"
 chmod 0600 "$WORK_DIR/db.dump"
 log "dump verified ($DUMP_BYTES bytes): $WORK_DIR/db.dump"
 
@@ -216,6 +229,7 @@ log "snapshotting the data volume (this can take a moment)..."
 docker pull -q "$SNAPSHOT_IMAGE" >/dev/null
 docker run --rm -v "$VOLUME:/var/lib/postgresql:ro" -v "$APP_DIR:/dst" \
   "$SNAPSHOT_IMAGE" tar czf "/dst/$(basename "$SNAPSHOT")" -C /var/lib/postgresql .
+chmod 0600 "$SNAPSHOT"
 SNAP_BYTES="$(wc -c < "$SNAPSHOT")"
 (( SNAP_BYTES > 1024 )) || die "volume snapshot is only ${SNAP_BYTES} bytes"
 log "volume snapshot written: $SNAPSHOT ($SNAP_BYTES bytes)"
