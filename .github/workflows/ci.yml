@@ -4,8 +4,8 @@ on:
   pull_request:
   push:
     # joseph runs CI on push so the backup/restore safety suites gate the working branch
-    # too; production deployment stays main-only (deploy.yml workflow_run gate).
-    branches: [main, master, joseph]
+    # too; production deployment stays master-only (deploy.yml workflow_run gate).
+    branches: [master, joseph]
 
 concurrency:
   group: ci-${{ github.ref }}

@@ -160,7 +160,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: main
+          ref: master
 
       - name: Flip production postgres tag pin
         id: flip
@@ -226,7 +226,7 @@ jobs:
           runs ${TARGET_TAG} (dump -> fresh initdb -> restore succeeded),
           so the repository pins the same tag. Reverts the temporary hold from
           f0016c6."
-          git push origin main
+          git push origin master
 
       - name: Report
         if: steps.flip.outputs.changed == '0'
