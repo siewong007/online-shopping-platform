@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to the Online Shopping Platform (Ekoway Hardware) will be documented in this file.
+All notable changes to the Ekoway Hardware platform will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -8,27 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Pre-launch Showcase Feature Flags (`VITE_ENABLE_SHOP`, `VITE_ENABLE_ADMIN`)**:
+  - Added build-time route and UI feature flags in `frontend/src/app/featureFlags.ts` (both default `false`) to hide online shopping (`/shop`, `/shop/products/*`, account/cart drawers, support chat launcher) and the admin dashboard (`/admin`) while keeping all backend/frontend code intact for launch.
+  - Updated `LandingView`, `PublicSiteChrome`, `LegalPage`, `StatusPage`, and `frontend/index.html` `<noscript>` fallback to omit shopping links when disabled and route landing CTAs/categories directly to WhatsApp enquiries.
+  - Added `Disallow: /shop` to `frontend/public/robots.txt` and unit/component tests in `frontend/tests/app/hidden-surfaces.test.tsx` and `frontend/tests/app/role-feature-regressions.test.ts`.
 - **Code Quality & Verification Gates**:
-  - Prettier formatting with automated check (`bun run format:check`).
-  - ESLint 10 with `typescript-eslint`, `eslint-plugin-react-hooks` v7, and `eslint-plugin-react-refresh` enforcing 0 warnings in CI.
-  - Strict TypeScript typechecking (`node ./node_modules/typescript/bin/tsc -b`) guarding both application and test code.
-  - Husky + `lint-staged` pre-commit hooks for automated formatting and lint checks on staged files.
-  - Characterization unit tests for storefront state synchronization and cart inventory clamping (`frontend/tests/storefront/storefrontSync.test.ts`).
-  - Strict `mockFetch` helper providing compliant DOM `preconnect` semantics under Bun 1.3 test runner.
-  - Environment configuration templates (`backend/.env.example`, `frontend/.env.example`) documenting all operational variables (`ADMIN_SEED_PASSWORD`, `RATE_LIMIT_PER_MINUTE`, `TRUST_PROXY`, `RUST_LOG`, `VITE_API_URL`).
-  - Multi-environment runtime deployment guide (`docs/environments.md`).
+  - Prettier formatting check (`bun run format:check`), ESLint 10 (`--max-warnings 0`), strict TypeScript (`tsc -b` across `src/` and `tests/`), Husky + `lint-staged` pre-commit hooks, and expanded unit/integration test coverage.
+  - Environment configuration templates (`backend/.env.example`, `frontend/.env.example`) and operational documentation (`docs/environments.md`, `docs/operations-runbook.md`).
 
 ### Changed
-- **Dependencies & Frameworks**:
-  - Upgraded frontend runtime to React 19.3.1 and React DOM 19.3.1.
-  - Upgraded build toolchain to Vite 8.3.8 and `@vitejs/plugin-react` 6.3.0.
-  - Upgraded TypeScript to 7.0.2 with native compiler build support.
-  - Synchronized backend health check `REACT_TARGET` to `19.3.1`.
-- **Refactoring & Modularity**:
-  - Extracted storefront catalog mutations and cart inventory clamping logic into `frontend/src/app/storefrontSync.ts`.
-  - Extracted shared storefront helpers (`PRICE_PRESETS`, `productStockState`, `isGenericPlaceholderImage`) into `frontend/src/modules/storefront/helpers.ts`.
-  - Extracted modal form validation helpers into `frontend/src/shared/components/recordFormValidation.ts`.
-  - Reconciled `frontend/src/lib/api.ts` public exports with domain modules.
-  - Converted synchronous `useEffect` state updates to idiomatic React 19 render-time derivations and `useEffectEvent`.
-  - Safely handled CSV column index lookups in `backend/src/db/catalogue_import.rs` with error results instead of panicking unwrap calls.
-  - Enhanced GitHub Actions CI pipeline to execute format checks, linting, and typechecking in the frontend test matrix.
+- **Documentation Consolidation & Upgrade**:
+  - Consolidated project documentation to one authoritative file per document type (`README.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `docs/environments.md`, `docs/operations-runbook.md`, `docs/roadmap.md`, `docs/autocount.md`, `docs/notifications.md`, `docs/refund-restock-policy.md`, plus thin `AGENTS.md` pointer) and removed implemented/stale plans and `design/` handoff files.
+- **Audit, Performance & Security Hardening**:
+  - Resolved full-app audit, performance indexes (`0041`–`0043`), RBAC/role-feature regressions, and CI Postgres readiness race condition (`fdbf807`, `3808345`, `f8a6553`).
+  - Upgraded frontend runtime/tooling to React `19.3.1`, Vite `8.3.8`, `@vitejs/plugin-react` `6.3.0`, TypeScript `7.0.2`, and synchronized backend `/api/health` targets.
+  - Extracted storefront catalog/cart sync helpers (`frontend/src/app/storefrontSync.ts`), shared storefront helpers, and modal validation helpers; eliminated panicking `.unwrap()` calls in `backend/src/db/catalogue_import.rs`.
+  - Updated GitHub Actions CI (`.github/workflows/ci.yml`) to enforce formatting, linting, strict typechecking, tests, builds, and backup/restore guardrails across `main`, `master`, and `joseph`.

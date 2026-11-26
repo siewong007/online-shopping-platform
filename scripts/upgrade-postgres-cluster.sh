@@ -38,7 +38,7 @@
 #   PGU_SNAPSHOT_IMAGE, PGU_HEALTH_TIMEOUT_SECS, PGU_REQUIRED_MB.
 #
 # After a successful run you MUST ship the matching tag flip in Git (see
-# docs/postgres-cluster-upgrade-runbook.md) or the next automated deploy will
+# docs/operations-runbook.md) or the next automated deploy will
 # recreate the old-version container again.
 set -Eeuo pipefail
 umask 077

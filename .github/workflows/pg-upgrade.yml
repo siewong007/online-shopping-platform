@@ -4,7 +4,7 @@
 # Runs scripts/upgrade-postgres-cluster.sh ON THE VPS from the currently
 # deployed release bundle (dry-run first), then flips the pinned engine tag in
 # Git in the same run so the next automated deploy converges instead of
-# crash-looping the new cluster. See docs/postgres-cluster-upgrade-runbook.md.
+# crash-looping the new cluster. See docs/operations-runbook.md.
 #
 # Dispatch-only; shares the online-shopping-production concurrency group with
 # deploys, so it can never interleave with a release.

@@ -1,109 +1,77 @@
 # CLAUDE.md
 
-Guidance for Claude Code in this repository. This file is an index plus the always-needed
-basics — details live in the linked files. Load a linked file only when its trigger matches.
+Single source of truth for AI coding agents working in this repository.
 
-## Read this first (every session)
+## Read This First (Every Session)
 
-- **Concurrent editing**: other sessions/editors are often active on this same working
-  tree. Re-`Read` a file immediately before every `Edit`; stage named files only
-  (never `git add -A`); dirty files you didn't touch are normal — leave them.
-- **Path quoting**: the repo path has a trailing space after "SSD"
-  (`/Volumes/APPLE EXTERNAL SSD /Personal Projects/online-shopping-platform`) —
-  always double-quote it in shell commands.
-- **Delegation is standing-authorized** (user, 2026-07-07): for volume work — repo-wide
-  scans, bulk reading, batch edits, verification — spawn subagents per
-  [docs/agents/model-dispatch.md](docs/agents/model-dispatch.md); this rule is the
-  "user ask" the Agent tool requires. Surgical edits stay in the main conversation.
+- **Concurrent editing**: other sessions/editors may be active on this same working tree. Re-read a file immediately before every edit; stage named files only (never `git add -A`); leave unrelated dirty files untouched.
+- **Path quoting**: the repository path has a trailing space after `"SSD"` (`"/Volumes/APPLE EXTERNAL SSD /Personal Projects/online-shopping-platform"`) — always double-quote it in shell commands.
+- **Migrations are append-only**: never edit an applied migration in `backend/migrations/`. Run `ls backend/migrations/` to get the next `NNNN_<description>.sql` number — never rely on a number cached in prose.
+- **Non-interactive Postgres**: always supply the full connection URI or `PGPASSWORD` so utilities (`psql`, `pg_dump`, `dropdb`) never block prompting for a password.
 
-## On-demand index
+## On-Demand Documentation Index
 
-| When you are…                                                    | Read                              |
-|------------------------------------------------------------------|-----------------------------------|
-| Delegating to subagents / picking a model                         | [docs/agents/model-dispatch.md](docs/agents/model-dispatch.md) + [task-templates.md](docs/agents/task-templates.md) |
-| Deciding: escalate? actually done? ask user? stuck on retries?    | [docs/agents/judgment-rubrics.md](docs/agents/judgment-rubrics.md) |
-| Starting a session / hitting harness friction                     | [docs/agents/diagnosis.md](docs/agents/diagnosis.md) |
-| Editing anything under docs/agents/                               | [docs/agents/maintenance.md](docs/agents/maintenance.md) |
-| You just wasted time on something avoidable                       | append to [docs/agents/lessons.md](docs/agents/lessons.md) |
-| Planning roadmap work ("task N" = the literal `## N.` header)     | [docs/enhancement-roadmap.md](docs/enhancement-roadmap.md) |
-| AutoCount / accounting / e-invoice integration                    | [docs/autocount/integration-plan.md](docs/autocount/integration-plan.md) |
-| Branch/PR workflow questions                                      | [CONTRIBUTING.md](CONTRIBUTING.md) |
+| When you are… | Read |
+|---|---|
+| Checking environments, env vars, or CI/CD workflows | [docs/environments.md](docs/environments.md) |
+| Running backups, restores, or Postgres cluster upgrades | [docs/operations-runbook.md](docs/operations-runbook.md) |
+| Reviewing pre-launch blockers or open backlog items | [docs/roadmap.md](docs/roadmap.md) |
+| Working on AutoCount / MyInvois accounting integration | [docs/autocount.md](docs/autocount.md) |
+| Working on frontend toasts, banners, or error normalization | [docs/notifications.md](docs/notifications.md) |
+| Touching refund, cancellation, or stock-release behavior | [docs/refund-restock-policy.md](docs/refund-restock-policy.md) |
+| Checking branch/PR workflow or coding standards | [CONTRIBUTING.md](CONTRIBUTING.md) |
 
-## Project
+## Project & Feature Flags
 
-Online Shopping Platform — a home-improvement storefront + admin console.
+**Ekoway Hardware (永光五金)** — hardware storefront, showcase landing site, and operations console.
 
-- `backend/` — Rust 1.95, Axum 0.8, SQLx 0.8, PostgreSQL
-- `frontend/` — React 19.3.1, TypeScript 7.0.2, Vite 8.3.8
-- `docker-compose.yml` — PostgreSQL 19beta1 (exposed on `localhost:5433`)
+- `backend/` — Rust `1.95.0` (edition 2024), Axum `0.8`, SQLx `0.8`, PostgreSQL `19beta1`
+- `frontend/` — React `19.3.1`, TypeScript `7.0.2`, Vite `8.3.8`, Bun `1.3.14`
+- `docker-compose.yml` — PostgreSQL `19beta1` on `localhost:5433` (user/pass/db: `project_depot`)
+- **Surface flags** (`frontend/src/app/featureFlags.ts`): `VITE_ENABLE_SHOP` and `VITE_ENABLE_ADMIN` both default to `false` (hiding `/shop`, `/shop/products/*`, `/admin`, account/cart drawers, and support chat until launch). Set both to `true` in local `frontend/.env` when developing or testing storefront/admin UI.
 
-## Running locally
+## Running Locally
 
 ```bash
-docker compose up -d db
-psql postgres://project_depot:project_depot@localhost:5433/project_depot \
-  -f backend/migrations/0001_initial.sql
-
-# API
-cd backend && cargo run        # http://localhost:4000
-
-# SPA
-cd frontend && bun install && bun run dev   # http://localhost:5173
+make db             # docker compose up -d db (localhost:5433)
+make migrate        # applies backend/migrations/*.sql via app_schema_migrations
+make backend        # cd backend && cargo run  (http://localhost:4000)
+make frontend       # cd frontend && bun run dev (http://localhost:5173)
 ```
 
-`.claude/launch.json` defines `api` and `web` preview configs. The `web` config has
-`autoPort: true`, but the backend only allows the CORS origin from the `FRONTEND_ORIGIN`
-env var (default `http://localhost:5173`) — if the SPA comes up on a different port,
-free port 5173 or set `FRONTEND_ORIGIN` to match, or API calls fail with CORS errors.
-A `Makefile` wraps the same commands.
+Keep `FRONTEND_ORIGIN` (default `http://localhost:5173`) aligned with the Vite dev port or API calls will fail CORS checks.
 
-## Verifying changes
+## Verification Gates
 
-- Backend: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`
-- Frontend: `bun run format:check`, `bun run lint`, `bun run typecheck`, `bun run test`, `bun run build`
-- Guardrails & Shell: `bash scripts/run-all-checks.sh`
-- For UI work, exercise the flow in the browser — type-checking verifies code, not features.
-- Backend integration tests need the docker db up and
-  `DATABASE_URL=postgres://project_depot:project_depot@localhost:5433/project_depot cargo test`.
+A change is not complete until the applicable gates pass in this session:
+
+- **Backend**: `cd backend && cargo fmt --check && cargo clippy --all-targets -- -D warnings && DATABASE_URL=postgres://project_depot:project_depot@localhost:5433/project_depot cargo test`
+- **Frontend**: `cd frontend && bun run format:check && bun run lint && bun run typecheck && bun run test && bun run build`
+- **Shell / backup guardrails**: `bash scripts/run-all-checks.sh` (`systemd-analyze verify` requires Linux; on macOS run `bash -n`, `shellcheck`, and the `scripts/test-*.sh` suites)
+- **UI changes**: exercise the affected flow in a real browser — type-checking alone never proves UI behavior.
 
 ## Conventions
 
-### Rust
-
+### Rust (`backend/`)
 - Domain types live in `backend/src/models.rs`.
-- DB access lives under `backend/src/db/` (one module per area, e.g. `db/invoices.rs`,
-  `db/settings.rs`) — do not create a `backend/src/db.rs` file.
-- HTTP wiring lives in `backend/src/main.rs` plus feature modules under
-  `backend/src/modules/` — keep handlers thin.
-- Use `anyhow::Result` internally; map to HTTP status at the boundary.
-- Migrations are append-only. Never edit an applied migration — add the next
-  `NNNN_<description>.sql` (check `ls backend/migrations/` for the current highest number).
+- Database access lives under `backend/src/db/` (one file per area, e.g. `db/invoices.rs`, `db/settings.rs`) — never create `backend/src/db.rs`.
+- HTTP wiring lives in `backend/src/routes.rs` with thin handlers under `backend/src/modules/`.
+- Use `anyhow::Result` internally; map to typed HTTP status errors at the controller boundary. Avoid `.unwrap()` on fallible paths.
 
-### React / TypeScript
-
-- Functional components + hooks only.
-- Shared types in `frontend/src/types.ts`; API client in `frontend/src/lib/api.ts`.
-- Fallback/demo data in `frontend/src/data/fallback.ts` — the storefront must still
-  render if the API is down. Never bypass this path.
-- Tailwind is **not** installed; styling is in `frontend/src/styles.css`.
-  Do not introduce a CSS framework without asking.
+### React / TypeScript (`frontend/`)
+- Functional components and hooks only.
+- Keep `.tsx` files limited to React component exports (`eslint-plugin-react-refresh` / `--max-warnings 0`); put shared helpers and constants in `.ts` files.
+- Shared types live in `frontend/src/types.ts`; API client exports in `frontend/src/lib/api.ts` and `modules/*/api/*.ts`.
+- Preserve offline fallback data (`frontend/src/data/fallback.ts`, `storefrontFallback.ts`) — the storefront must render if the API is unreachable.
+- Tailwind is **not** installed; styling lives in `frontend/src/styles.css` and module CSS files. Do not introduce a CSS framework without asking.
 
 ### Commits
+Conventional Commits: `feat:`, `fix:`, `refactor:`, `docs:`, `chore:`, `test:`. Keep subjects short and imperative; explain *why* in the body when non-obvious.
 
-Conventional Commits: `feat:`, `fix:`, `refactor:`, `docs:`, `chore:`, `test:`.
-Short, imperative subject; explain the *why* in the body when non-obvious.
+## Guardrails & What Not to Do
 
-## What not to do
-
-- Do not add dependencies casually — prefer the standard lib / existing deps first.
-- Do not add tests, comments, or docs that weren't asked for.
-- Do not commit `backend/.env`, `frontend/.env`, `postgres-data/`, or build artifacts
-  (`target/`, `dist/`, `node_modules/`) — all are in `.gitignore`.
-
-## External dependencies
-
-- PostgreSQL runs in Docker at `localhost:5433`, user/pass/db all `project_depot`.
-- Cloudflare Turnstile gates public POSTs — `TURNSTILE_SECRET_KEY` (backend) +
-  `VITE_TURNSTILE_SITE_KEY` (frontend); disabled when unset.
-- The health endpoint at `/api/health` reports the expected stack versions
-  (`backend/src/modules/health/controller.rs`) — keep it accurate if versions change.
+- **Ask before**: adding dependencies (`Cargo.toml`, `package.json`), modifying applied migrations, deleting user-owned work outside task scope, changing external API contracts, or taking irreversible/external actions.
+- **Stop after 2 failed retries**: if two attempts at the same step fail with different errors or require bypassing a safety check/gate/fallback path, stop and re-evaluate rather than guessing a third workaround.
+- **Verify against the tree**: confirm file paths, symbols, and migration numbers on disk rather than relying on prose.
+- **Keep secrets untracked**: never commit `backend/.env`, `frontend/.env`, `postgres-data/`, or build artifacts (`target/`, `dist/`, `node_modules/`).
+- **External services**: Cloudflare Turnstile (`TURNSTILE_SECRET_KEY` / `VITE_TURNSTILE_SITE_KEY`) fails open when unset; `/api/health` (`backend/src/modules/health/controller.rs`) reports target stack versions (`RUST_TARGET`, `REACT_TARGET`, `postgres_target`) and must stay in sync when versions change.

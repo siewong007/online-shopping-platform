@@ -7,7 +7,7 @@
 #
 #   1. always writes a PERSISTENT failure marker ($NOTIFY_APP_DIR/backup-failure.marker, mode
 #      0600) with the reason, the status file path and a timestamp — the marker survives reboots
-#      and is the anchor of the documented staff check (see docs/backup-restore-runbook.md),
+#      and is the anchor of the documented staff check (see docs/operations-runbook.md),
 #   2. always emits a CRITICAL journal entry (logger -p user.crit), so `journalctl -p crit`
 #      surfaces the failure,
 #   3. if BACKUP_NOTIFY_HOOK is configured in /opt/online-shopping/backup.env (root, mode 0600),

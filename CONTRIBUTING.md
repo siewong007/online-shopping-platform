@@ -1,116 +1,67 @@
 # Contributing
 
-Thanks for your interest in contributing! This document describes how to get set up, the workflow for proposing changes, and the conventions used in this repository.
+Thanks for contributing to the Ekoway Hardware platform. This document describes setup, workflow, conventions, and required verification gates.
 
-## Code of conduct
+## Getting Started
 
-Be respectful, constructive, and kind. Assume good intent and offer feedback in a way you would want to receive it.
-
-## Getting set up
-
-Follow the [Quick start](./README.md#quick-start) in the README to get the backend, frontend, and PostgreSQL running locally.
+Follow the [Quick Start](./README.md#quick-start) in `README.md` to start PostgreSQL (`make db`), apply migrations (`make migrate`), and run the backend and frontend locally.
 
 ## Workflow
 
-1. **Fork** the repository and clone your fork.
-2. **Create a feature branch** off `main`:
+1. Create a focused branch off `main` (or `master`):
    ```bash
    git checkout -b feat/<short-description>
    ```
-3. **Make your changes** in small, focused commits.
-4. **Verify everything builds** (see [Verification](#verification) below).
-5. **Push** your branch and open a pull request against `main`.
+   Use descriptive prefixes: `feat/`, `fix/`, `refactor/`, `docs/`, `chore/`, `test/`.
+2. Make small, focused commits following [Conventional Commits](https://www.conventionalcommits.org/):
+   `<type>: <short imperative summary>` (under ~72 characters, explaining *why* in the body when non-obvious).
+3. Stage named files explicitly (`git add <file1> <file2>`); never run `git add -A`.
+4. Run all verification gates before opening a PR.
 
-## Branch naming
-
-Use a short prefix that reflects the type of change:
-
-| Prefix      | Use for                                       |
-| ----------- | --------------------------------------------- |
-| `feat/`     | New features                                  |
-| `fix/`      | Bug fixes                                     |
-| `refactor/` | Code restructuring without behavior change    |
-| `docs/`     | Documentation-only changes                    |
-| `chore/`    | Tooling, dependency bumps, housekeeping       |
-| `test/`     | Adding or updating tests                      |
-
-## Commit messages
-
-Follow the [Conventional Commits](https://www.conventionalcommits.org/) style:
-
-```
-<type>: <short summary>
-
-<optional body explaining *why*, not *what*>
-```
-
-Examples:
-
-- `feat: add product search to storefront`
-- `fix: correct price formatting for cents below 10`
-- `refactor: extract category list into component`
-
-Keep the summary under ~72 characters and write in the imperative mood.
-
-## Coding standards
+## Coding Standards
 
 ### Rust (`backend/`)
-
-- Run `cargo fmt` before committing.
-- Run `cargo clippy --all-targets -- -D warnings` and resolve lints.
-- Keep handlers thin — push domain logic into modules, not `main.rs`.
-- Prefer `anyhow::Result` in application code and typed errors at API boundaries.
+- Domain types live in `backend/src/models.rs`; database queries live under `backend/src/db/` (do not create `backend/src/db.rs`); HTTP handlers live under `backend/src/modules/` and stay thin.
+- Use `anyhow::Result` internally and map errors to HTTP status codes at the controller boundary.
+- Keep `cargo fmt` and `cargo clippy --all-targets -- -D warnings` clean.
 
 ### TypeScript / React (`frontend/`)
-
-- Run `bun run build` to ensure TypeScript compiles cleanly.
-- Use functional components and hooks — no class components.
-- Keep components small and co-locate types in `types.ts` or next to the component.
-- Avoid adding a component library unless the PR discusses it first.
+- Functional components and hooks only; keep `.tsx` files limited to React component exports so Vite Fast Refresh and `eslint-plugin-react-refresh` remain clean.
+- Keep shared types in `frontend/src/types.ts`, non-component helpers in `.ts` modules, and fallback storefront data working when the API is offline (`frontend/src/data/fallback.ts`).
+- Do not introduce Tailwind or a third-party UI/CSS framework without discussion; styling lives in `frontend/src/styles.css` and module stylesheets (`landing.css`, `storefront.css`, `admin.css`).
 
 ### SQL (`backend/migrations/`)
+- Migrations are strictly **append-only**. Never edit an already-applied migration.
+- Check `ls backend/migrations/` for the current highest number and add `NNNN_<description>.sql`.
+- Apply locally with `make migrate` (tracks SHA-256 checksums in `app_schema_migrations`).
 
-- New migrations go in a new file named `NNNN_<description>.sql` — never edit an applied migration.
-- Include both schema and seed data when relevant.
-- Prefer `CREATE TABLE IF NOT EXISTS` for idempotency during local development.
+## Verification Gates
 
-## Verification
-
-Before opening a PR, please run:
+Pre-commit hooks (Husky + `lint-staged`) check staged Rust and frontend files automatically. Before pushing or opening a PR, run:
 
 ```bash
-# backend
+# Backend
 cd backend
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo build
+DATABASE_URL=postgres://project_depot:project_depot@localhost:5433/project_depot cargo test
 
-# frontend
-cd frontend
+# Frontend
+cd ../frontend
+bun run format:check
+bun run lint
+bun run typecheck
+bun run test
 bun run build
+
+# Shell / backup guardrails
+cd ..
+bash scripts/run-all-checks.sh
 ```
 
-If your change affects the storefront or admin UI, please also exercise the flow in the browser and mention what you tested in the PR description.
+Or use the root `Makefile` targets (`make format-check`, `make lint`, `make typecheck`, `make test`, `make build`).
 
-## Pull requests
-
-A good PR has:
-
-- A short description of **what** the change does and **why**.
-- Screenshots for UI changes.
-- Notes on manual testing performed.
-- A link to any related issue.
-
-PRs should be focused — prefer several small PRs over one large one.
-
-## Reporting bugs
-
-Open an issue with:
-
-- What you expected to happen
-- What actually happened
-- Steps to reproduce
-- Environment (OS, Rust version, Node version)
+If your change affects UI views, verify the rendered behavior in a live browser (`VITE_ENABLE_SHOP=true` / `VITE_ENABLE_ADMIN=true` in `frontend/.env` when testing gated storefront or admin flows) and include screenshots or test notes in the PR.
 
 ## License
 

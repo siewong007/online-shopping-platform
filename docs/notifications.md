@@ -1,33 +1,30 @@
-# Notifications
+# Notifications & Error Handling
 
-The shared notification system lives in `frontend/src/shared/notifications`. Mount one
-`NotificationProvider` near the application root, and put `AppErrorBoundary` inside it:
+The shared notification and error-reporting system lives in `frontend/src/shared/notifications/`. In `frontend/src/main.tsx`, `NotificationProvider` wraps `AppErrorBoundary`, `LanguageProvider`, and `App`:
 
 ```tsx
 <NotificationProvider>
   <AppErrorBoundary>
-    <App />
+    <LanguageProvider>
+      <App />
+    </LanguageProvider>
   </AppErrorBoundary>
 </NotificationProvider>
 ```
 
-The provider owns notification lifecycle, queueing, auto-dismissal, retry locking,
-deduplication, global runtime coverage, and offline/online messaging. Use the hook in
-components; do not create page-specific toast state.
+`NotificationProvider` owns notification lifecycle, queueing, auto-dismissal, retry locking, deduplication, `registerGlobalNotificationHandlers` (window `error`/`unhandledrejection` + online/offline connectivity notices), and exposes the `useNotifications()` hook. Do not create page-specific toast state.
 
-## Severity and presentation
+## Severity & Presentation (`SEVERITY_CONFIG`)
 
 | Severity | Use | Default behavior |
-| --- | --- | --- |
-| `info` | Neutral progress, instructions, or status | Temporary status |
-| `success` | A confirmed completed action | Temporary status |
-| `warning` | Attention is needed but work may continue | Longer alert |
-| `error` | An operation failed | Persistent alert |
-| `critical` | Availability, integrity, security, or core UI failure | Persistent alert |
+|---|---|---|
+| `info` | Neutral progress, instructions, or status | Temporary `toast` |
+| `success` | Confirmed completed action | Temporary `toast` |
+| `warning` | Attention needed, work may continue | Longer `toast` |
+| `error` | Operation failed | Persistent `toast` |
+| `critical` | Availability, integrity, security, or core UI failure | Persistent `banner` |
 
-Use `toast` for temporary, non-blocking feedback; `inline` or `field` beside the
-affected form/section; `banner` for connectivity, session, maintenance, or application-wide
-conditions; and `modal` only when a critical condition requires immediate action.
+Choose presentation intentionally: `toast` for non-blocking feedback, `inline` or `field` beside the affected form/section, `banner` for connectivity/session/payment-return conditions, and `modal` only for critical blocking conditions.
 
 ```tsx
 const { notify, notifyError, dismiss, clearScope } = useNotifications();
@@ -55,45 +52,27 @@ try {
 clearScope("product-editor");
 ```
 
-Only provide `retry` when repeating the operation is safe. The store prevents concurrent
-clicks on the same retry, but the backend must still make mutating operations idempotent
-where duplicate requests could create records, charge payments, or send messages.
+Only provide `retry` when repeating the operation is safe; the store prevents concurrent retry clicks, and backend mutations must remain idempotent.
 
-## Errors, logging, and reference IDs
+## Errors, Logging & Reference IDs
 
-`notifyError` calls `reportError`, which normalizes unknown thrown values into safe copy.
-Never put an exception message, stack, endpoint, token, request header, SQL/database text,
-or submitted value into `title`, `message`, or `details`. Technical diagnostics remain in
-the development console or go to the configured production reporter. A safe reference ID
-is shown to users so support can correlate the message with diagnostics.
+`notifyError` delegates to `reportError` and `normalizeError` (`frontend/src/shared/notifications/errors.ts`), which map known API error codes in `ERROR_MESSAGE_MAP` (including auth, validation, payment activation, and `TURNSTILE_REQUIRED` / `TURNSTILE_FAILED` / `TURNSTILE_UNAVAILABLE`) to safe user copy.
 
-Configure a monitoring bridge once during application startup:
+- Never put raw exception messages, stacks, endpoints, tokens, request headers, SQL text, or submitted values into `title`, `message`, or `details`.
+- Technical diagnostics stay in the dev console or pass to `configureErrorReporter`:
 
 ```ts
 configureErrorReporter((normalized, context) => {
   monitoring.capture(normalized.technicalDetails, {
     referenceId: normalized.referenceId,
     code: normalized.code,
-    operation: context?.operation,
-    // Allow-list non-sensitive metadata. Do not forward tokens or form values.
+    operation: context?.operation
   });
 });
 ```
 
-## Validation
+## Validation & Accessibility
 
-Use `normalizeError(error).fieldErrors` to map server validation to known input names.
-Keep the user's entered data, render each message beside its input, add `aria-invalid` and
-`aria-describedby`, and focus or scroll to the first invalid field. When several fields
-fail, add one `warning` summary with `presentation: "inline"`; do not report validation as
-a server failure. Ignore unknown field names rather than turning them into selectors or
-HTML, and use only allow-listed messages from the normalizer.
-
-## Writing and testing messages
-
-State what happened, whether the action completed, and what the user can do next. Keep
-copy concise and avoid blame or jargon. Give repeated conditions a stable `dedupeKey` and
-appropriate `scope`. `NotificationBox` carries the severity label, icon, border, ARIA role,
-keyboard buttons, forced-color support, and reduced-motion behavior; custom message UIs
-must preserve those cues. Real focus order, browser error boundaries, responsive layout,
-and animation should be checked in browser QA in addition to unit tests.
+- Use `normalizeError(error).fieldErrors` to map server validation errors onto known inputs (`aria-invalid`, `aria-describedby`, and focus/scroll to the first invalid field).
+- Ignore unknown field names rather than turning them into selectors or raw HTML.
+- Give repeated conditions a stable `dedupeKey` and `scope`. `NotificationBox` provides severity icons, borders, ARIA roles, keyboard dismiss/retry controls, forced-color support, and reduced-motion styles.

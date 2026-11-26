@@ -1,6 +1,6 @@
-# Environments Guide
+# Environments & Deployment Guide
 
-This document defines the runtime environments, infrastructure topologies, environment variables, and verification workflows for the Online Shopping Platform (Ekoway Hardware).
+Runtime environments, infrastructure topology, environment variables, and CI/CD workflows for **Ekoway Hardware** (`ekowayhardware.com`).
 
 ---
 
@@ -8,84 +8,90 @@ This document defines the runtime environments, infrastructure topologies, envir
 
 | Dimension | Local Development | Staging | Production |
 |---|---|---|---|
-| **Host / Platform** | Local Developer Workstation | AIC VPS (`vps-av1w`) | AIC VPS (`vps-av1w`) |
+| **Host / Platform** | Local developer workstation | AIC VPS (`vps-av1w`) | AIC VPS (`vps-av1w`) |
 | **Directory** | Workspace root | `/opt/online-shopping-staging` | `/opt/online-shopping` |
-| **Compose Project** | Local Docker Compose | `online-shopping-staging` | `online-shopping` |
-| **Public Hostname** | `localhost:5173` / `127.0.0.1:4000` | `staging.ekowayhardware.com` | `ekowayhardware.com` |
+| **Compose Project** | Local Docker Compose | `online-shopping-staging` (`deploy/docker-compose.staging.yml`) | `online-shopping` (`deploy/docker-compose.prod.yml`) |
+| **Public Hostname** | `http://localhost:5173` / `127.0.0.1:4000` | `https://staging.ekowayhardware.com` | `https://ekowayhardware.com` |
 | **API Loopback Port** | `127.0.0.1:4000` | `127.0.0.1:4002` | `127.0.0.1:4000` |
 | **Frontend Port** | `127.0.0.1:5173` (Vite dev) | `127.0.0.1:8084` (Nginx container) | `127.0.0.1:8082` (Nginx container) |
-| **Database Port** | `localhost:5433` (container) | `localhost:5432` (staging postgres) | `localhost:5432` (prod postgres) |
-| **Reverse Proxy** | Vite dev server proxy | Caddy (`ekowayhardware-staging.Caddyfile`) | Caddy (`ekowayhardware.Caddyfile`) |
-| **Access Control** | Open local loopback | HTTP Basic Auth (`staging`) | Public access |
-| **Payment Provider** | senangPay sandbox / HitPay sandbox | senangPay sandbox / HitPay sandbox | HitPay production / senangPay live |
-| **Payment Activation**| `PAYMENT_ACTIVATION_MODE=public` | `PAYMENT_ACTIVATION_MODE=controlled` | `PAYMENT_ACTIVATION_MODE=public` |
+| **Database Access** | `localhost:5433` (Docker `db` service) | Internal Docker network (`docker exec online-shopping-staging-db`) | Internal Docker network (`docker exec online-shopping-db`) |
+| **Reverse Proxy** | Vite dev server | Host Caddy (`deploy/ekowayhardware-staging.Caddyfile`) | Host Caddy (`deploy/ekowayhardware.Caddyfile`) |
+| **Access Control** | Open local loopback | Caddy HTTP Basic Auth (`staging`) except webhooks & Bearer-authenticated routes | Public access (`POST /api/checkout` blocked `503` at Caddy until live checkout release) |
+| **Payment Provider** | HitPay / senangPay sandbox | HitPay / senangPay sandbox | Configured via root-owned `secrets.env` (`HITPAY_MODE` / `PAYMENT_PRIMARY_PROVIDER`) |
+| **Payment Activation** | `disabled` (unless overridden in `backend/.env`) | Controlled via `secrets.env` (`disabled` when unset) | `disabled` when unset (`controlled` for UAT, then `public` at launch) |
+
+### VPS Capacity & Staging Notes
+
+- The AIC VPS has ~2 GiB RAM shared across multiple Compose stacks (`payroll`, `saliminn.my`, `online-shopping`, `online-shopping-staging`). Every container in `deploy/docker-compose.*.yml` sets a hard `mem_limit` to prevent OOM interference across stacks.
+- Staging credentials on the VPS:
+  - Caddy basic-auth user `staging`: password in `/opt/online-shopping-staging/basic-auth.password`
+  - Initial seeded admin password: `/opt/online-shopping-staging/initial-admin-password`
 
 ---
 
 ## 2. Environment Variables Specification
 
-All environment variables must be declared in `.env` files matching the templates in `backend/.env.example` and `frontend/.env.example`.
+Templates live in `backend/.env.example` and `frontend/.env.example`. Never commit `backend/.env` or `frontend/.env`.
 
-### 2.1 Backend Variables (`backend/.env`)
-
-| Variable | Required | Default | Description |
-|---|---|---|---|
-| `DATABASE_URL` | **Yes** | — | PostgreSQL connection string with credentials and pool parameters |
-| `APP_HOST` | No | `127.0.0.1` | Network interface to bind the Axum HTTP server |
-| `APP_PORT` | No | `4000` | Port to bind the Axum HTTP server |
-| `APP_ENV` | No | `development` | Runtime mode: `development` or `production`. `production` gates sensitive checkout routes |
-| `FRONTEND_ORIGIN` | **Yes** | `http://localhost:5173` | Allowed CORS origin for browser requests and payment redirects |
-| `ADMIN_SEED_PASSWORD` | No | Random generated | Initial password for the seeded `admin` account on first boot (minimum 12 chars) |
-| `RATE_LIMIT_PER_MINUTE`| No | `120` | Maximum requests per minute per IP. Set to `0` to disable in test environments |
-| `TRUST_PROXY` | No | `true` | When true, trusts `X-Forwarded-For` and `CF-Connecting-IP` proxy headers |
-| `MFA_ENCRYPTION_KEY` | Recommended | — | 32-byte base64/hex key to encrypt TOTP secrets at rest |
-| `PUBLIC_SITE_ORIGIN` | No | `https://ekowayhardware.com`| Origin used for sitemap generation |
-| `PAYMENT_ACTIVATION_MODE` | No | `disabled` | `disabled`, `controlled` (UAT grant token required), or `public` |
-| `PAYMENT_PRIMARY_PROVIDER`| No | `senangpay` | Primary gateway: `senangpay` or `hitpay` |
-| `TURNSTILE_SECRET_KEY` | No | — | Cloudflare Turnstile server verification secret |
-| `SMTP_HOST` | No | — | SMTP relay host for transactional email dispatch |
-| `SMTP_FROM_ADDRESS` | No | — | Sender address (`orders@ekowayhardware.com`) |
-| `RUST_LOG` | No | `info,online_shopping=debug` | Tracing / logging directives |
-
-### 2.2 Frontend Variables (`frontend/.env`)
+### 2.1 Backend Variables (`backend/.env` / VPS `secrets.env`)
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
-| `VITE_API_URL` | No | `http://localhost:4000` | Target API backend URL when not using local Vite proxy |
-| `VITE_TURNSTILE_SITE_KEY` | No | — | Cloudflare Turnstile public site key for bot verification |
-| `VITE_ENABLE_PURCHASE` | No | `true` | Global toggle enabling customer cart additions |
-| `VITE_ENABLE_DELIVERY` | No | `false` | Enables delivery options during checkout |
-| `VITE_ENABLE_CARD_PAY` | No | `false` | Enables direct card/FPX gateway checkout |
+| `DATABASE_URL` | **Yes** | — | PostgreSQL connection string (`postgres://project_depot:project_depot@localhost:5433/project_depot` locally) |
+| `DATABASE_MAX_CONNECTIONS` | No | `25` | SQLx pool max connections (clamped `5..=100`) |
+| `APP_HOST` | No | `127.0.0.1` | Bind interface for Axum HTTP server (`0.0.0.0` inside Docker) |
+| `APP_PORT` | No | `4000` | Port for Axum HTTP server |
+| `APP_ENV` | No | `development` | `development` or `production`; `production` disables legacy unpaid `POST /api/checkout` |
+| `FRONTEND_ORIGIN` | **Yes** | `http://localhost:5173` | Allowed CORS origin and redirect validation base |
+| `PUBLIC_SITE_ORIGIN` | No | `https://ekowayhardware.com` | Canonical origin used by `/api/storefront/sitemap.xml` |
+| `ADMIN_SEED_PASSWORD` | No | Random on first boot | Initial password for seeded `admin` super admin (≥ 12 chars + complexity) |
+| `RATE_LIMIT_PER_MINUTE` | No | `120` | Fixed-window per-IP request limit on public routes (`0` disables) |
+| `TRUST_PROXY` | No | `true` | Trusts `X-Forwarded-For` / `CF-Connecting-IP` headers for client IP resolution |
+| `MFA_ENCRYPTION_KEY` | Recommended | — | 32-byte base64 or hex key encrypting TOTP secrets (`openssl rand -base64 32`) |
+| `PAYMENT_ACTIVATION_MODE` | No | `disabled` | `disabled`, `controlled` (requires single-use admin grant header), or `public` |
+| `PAYMENT_PRIMARY_PROVIDER` | No | `""` (senangPay fallback) | Set `hitpay` when HitPay credentials are configured |
+| `SENANGPAY_MERCHANT_ID` / `SENANGPAY_SECRET_KEY` / `SENANGPAY_MODE` | No | `""` / `""` / `sandbox` | senangPay gateway credentials and mode (`sandbox` or `live`) |
+| `HITPAY_MODE` | No | `sandbox` | `sandbox` or `production` |
+| `HITPAY_SANDBOX_API_KEY` / `HITPAY_SANDBOX_WEBHOOK_SALT` / `HITPAY_SANDBOX_API_URL` / `HITPAY_REDIRECT_URL` | No | `https://api.sandbox.hit-pay.com` | HitPay sandbox credentials and browser return URL |
+| `HITPAY_PRODUCTION_API_KEY` / `HITPAY_PRODUCTION_WEBHOOK_SALT` / `HITPAY_PRODUCTION_API_URL` | No | `https://api.hit-pay.com` | Live HitPay credentials (never reuse sandbox keys) |
+| `TURNSTILE_SECRET_KEY` | No | — | Cloudflare Turnstile server secret (unset = fail-open for local dev) |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_FROM_ADDRESS` | No | Port `587` | Transactional email relay (`SMTP_HOST` and `SMTP_FROM_ADDRESS` must both be set if enabled) |
+| `RUST_LOG` | No | `info,tower_http=info` | Tracing filter directives (`backend/.env.example` sets `info,online_shopping=debug`) |
+
+### 2.2 Frontend Build/Runtime Variables (`frontend/.env`)
+
+| Variable | Default | Description |
+|---|---|---|
+| `VITE_API_URL` | `""` (Vite proxy in dev / same-origin in prod) | Backend API origin (`http://localhost:4000` when calling API directly) |
+| `VITE_ENABLE_SHOP` | `false` | Enables `/shop`, `/shop/products/*`, and public shop/account/cart/support-chat entry points (`"true"` to enable) |
+| `VITE_ENABLE_ADMIN` | `false` | Enables `/admin` route and admin session restoration (`"true"` to enable) |
+| `VITE_ENABLE_PURCHASE` | `true` | Enables add-to-cart once `VITE_ENABLE_SHOP=true` (`"false"` disables purchasing) |
+| `VITE_ENABLE_DELIVERY` | `false` | Enables delivery address/rate options during checkout (`"true"` to enable) |
+| `VITE_ENABLE_CARD_PAY` | `false` | Enables direct card/FPX gateway checkout (`"true"` to enable) |
+| `VITE_TURNSTILE_SITE_KEY` | `""` | Cloudflare Turnstile public site key (`""` renders no widget) |
 
 ---
 
-## 3. Verification & Guardrail Gates
+## 3. Verification & CI/CD Workflows
 
-Before any deployment, changes must pass the full local CI verification pipeline:
+### Local Verification Gates
 
 ```bash
-# 1. Backend Verification
-cd backend
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+# Backend
+cd backend && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 
-# 2. Frontend Verification
-cd ../frontend
-bun run format:check
-bun run lint
-bun run typecheck
-bun run test
-bun run build
+# Frontend
+cd frontend && bun run format:check && bun run lint && bun run typecheck && bun run test && bun run build
 
-# 3. Guardrail Shell Scripts
-cd ..
+# Shell / backup guardrails
 bash scripts/run-all-checks.sh
 ```
 
----
+### GitHub Actions Workflows
 
-## 4. Staging and Production Deployment
-
-1. **Staging**: Pushes to `main` triggering the GitHub Actions CI pipeline automatically initiate staging deployment via `.github/workflows/deploy-staging.yml` after all tests pass.
-2. **Production**: Production deployments are gated via `.github/workflows/deploy.yml` with manual workflow dispatch or release promotion.
+| Workflow | Trigger | Purpose |
+|---|---|---|
+| `.github/workflows/ci.yml` | `pull_request` + push to `main`, `master`, `joseph` | Runs Rust fmt/clippy/migrations/tests, Bun format/lint/typecheck/test/build, `bash -n` + ShellCheck + `systemd-analyze verify`, 11 unit guardrail suites, and 3 isolated Docker Postgres disaster-recovery suites |
+| `.github/workflows/deploy-staging.yml` | `workflow_run` after `CI` succeeds on `main`, or `workflow_dispatch` | Builds `linux/amd64` images (currently with `VITE_ENABLE_SHOP=false`, `VITE_ENABLE_ADMIN=false`, `VITE_ENABLE_DELIVERY=false`), uploads checksummed bundle via SSH to `/opt/online-shopping-staging`, and verifies `https://staging.ekowayhardware.com/health` |
+| `.github/workflows/deploy.yml` | `workflow_run` after `CI` succeeds on `main` only (no manual dispatch) | Builds `linux/amd64` images (same flags), checks VPS disk capacity, deploys checksummed bundle to `/opt/online-shopping`, runs pre-deploy encrypted dump + post-deploy backup check, and verifies `https://ekowayhardware.com/health` |
+| `.github/workflows/pg-upgrade.yml` | `workflow_dispatch` (`UPGRADE POSTGRES`) | Runs dry-run preflight then executes `scripts/upgrade-postgres-cluster.sh` on the VPS and commits the updated `postgres:` tag pin to Git |
