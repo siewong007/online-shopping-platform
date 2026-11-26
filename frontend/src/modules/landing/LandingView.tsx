@@ -363,7 +363,7 @@ type LandingViewProps = {
   cartCount?: number;
   onOpenAccount?: () => void;
   onOpenCart?: () => void;
-  onOpenShop: (categoryHint?: string) => void;
+  onOpenShop?: (categoryHint?: string) => void;
   onOpenLegal?: (slug: LegalSlug) => void;
   onPreloadAccount?: () => void;
   onPreloadCart?: () => void;
@@ -408,6 +408,7 @@ export function LandingView({
 
   const waGeneral = waGeneralUrl(lang);
   const waJoin = waJoinUrl(lang);
+  const showShop = Boolean(onOpenShop);
 
   const handleShopClick = useCallback(
     (categoryHint?: string, closeMenus?: boolean) =>
@@ -416,7 +417,7 @@ export function LandingView({
           setMenuOpen(false);
           setStickyMenuOpen(false);
         }
-        if (!isPlainLeftClick(event)) return;
+        if (!onOpenShop || !isPlainLeftClick(event)) return;
         event.preventDefault();
         onOpenShop(categoryHint);
       },
@@ -1093,14 +1094,16 @@ export function LandingView({
                   {t(item.labelKey)}
                 </a>
               ))}
-              <a
-                href="/shop"
-                onClick={handleShopClick(undefined, true)}
-                onFocus={onPrefetchStorefront}
-                onMouseEnter={onPrefetchStorefront}
-              >
-                {t("nav.shop")}
-              </a>
+              {showShop ? (
+                <a
+                  href="/shop"
+                  onClick={handleShopClick(undefined, true)}
+                  onFocus={onPrefetchStorefront}
+                  onMouseEnter={onPrefetchStorefront}
+                >
+                  {t("nav.shop")}
+                </a>
+              ) : null}
             </div>
             <span className="divider" />
             {onOpenAccount ? (
@@ -1154,18 +1157,20 @@ export function LandingView({
             <div className="hero-right">
               <p>{t("hero.sub")}</p>
               <div className="hero-actions">
+                {showShop ? (
+                  <a
+                    className="cta-pill"
+                    href="/shop"
+                    onClick={handleShopClick()}
+                    onFocus={onPrefetchStorefront}
+                    onMouseEnter={onPrefetchStorefront}
+                  >
+                    <span>{t("landing.shopOnlineCta")}</span>
+                    <span className="circle">↗</span>
+                  </a>
+                ) : null}
                 <a
-                  className="cta-pill"
-                  href="/shop"
-                  onClick={handleShopClick()}
-                  onFocus={onPrefetchStorefront}
-                  onMouseEnter={onPrefetchStorefront}
-                >
-                  <span>{t("landing.shopOnlineCta")}</span>
-                  <span className="circle">↗</span>
-                </a>
-                <a
-                  className="cta-pill cta-pill--ghost"
+                  className={showShop ? "cta-pill cta-pill--ghost" : "cta-pill"}
                   href={waGeneral}
                   target="_blank"
                   rel="noopener noreferrer"
@@ -1224,18 +1229,33 @@ export function LandingView({
               {cartCount > 0 ? <span className="nav-cart-badge">{cartCount}</span> : null}
             </button>
           ) : null}
-          <a
-            className="nav-sticky-cta"
-            href="/shop"
-            onClick={handleShopClick(undefined, true)}
-            onFocus={onPrefetchStorefront}
-            onMouseEnter={onPrefetchStorefront}
-          >
-            <span>{t("landing.shopOnlineCta")}</span>
-            <span className="arr" aria-hidden="true">
-              ↗
-            </span>
-          </a>
+          {showShop ? (
+            <a
+              className="nav-sticky-cta"
+              href="/shop"
+              onClick={handleShopClick(undefined, true)}
+              onFocus={onPrefetchStorefront}
+              onMouseEnter={onPrefetchStorefront}
+            >
+              <span>{t("landing.shopOnlineCta")}</span>
+              <span className="arr" aria-hidden="true">
+                ↗
+              </span>
+            </a>
+          ) : (
+            <a
+              className="nav-sticky-cta"
+              href={waGeneral}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => setStickyMenuOpen(false)}
+            >
+              <span>{t("hero.cta")}</span>
+              <span className="arr" aria-hidden="true">
+                ↗
+              </span>
+            </a>
+          )}
           <LangToggle />
           <button
             type="button"
@@ -1305,6 +1325,34 @@ export function LandingView({
             <div className="cat-list">
               {catRows.map((row, index) => {
                 const label = t(row.name);
+                if (!showShop) {
+                  return (
+                    <a
+                      className="cat-row cat-row--wa"
+                      href={waTopicUrl(lang, label)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label={waAriaLabel(label)}
+                      data-reveal=""
+                      style={delay(index * 0.04)}
+                      key={row.num}
+                    >
+                      <div className="cat-row-main">
+                        <span className="num">{row.num}</span>
+                        <div className="cat-row-copy">
+                          <h3>{label}</h3>
+                          <div className="sub">{t(row.sub)}</div>
+                        </div>
+                        <div className="cat-thumb">
+                          <WebpPicture src={row.img} alt={label} loading="lazy" decoding="async" />
+                        </div>
+                      </div>
+                      <span className="go" aria-hidden="true">
+                        ↗
+                      </span>
+                    </a>
+                  );
+                }
                 return (
                   <div className="cat-row" data-reveal="" style={delay(index * 0.04)} key={row.num}>
                     <a
@@ -1378,13 +1426,15 @@ export function LandingView({
                       >
                         <span>{t("month.wa")}</span> <span className="arr">↗</span>
                       </a>
-                      <a
-                        className="deal-shop-link"
-                        href={`/shop?category=${encodeURIComponent(card.shopHint.split("|")[0] ?? "")}`}
-                        onClick={handleShopClick(card.shopHint)}
-                      >
-                        <span>{t("landing.browseInShop")}</span> <span className="arr">↗</span>
-                      </a>
+                      {showShop ? (
+                        <a
+                          className="deal-shop-link"
+                          href={`/shop?category=${encodeURIComponent(card.shopHint.split("|")[0] ?? "")}`}
+                          onClick={handleShopClick(card.shopHint)}
+                        >
+                          <span>{t("landing.browseInShop")}</span> <span className="arr">↗</span>
+                        </a>
+                      ) : null}
                     </div>
                   </div>
                 );
@@ -1599,9 +1649,11 @@ export function LandingView({
                 <a className="btn btn-ghost" href="#contact">
                   {t("cta.visit")}
                 </a>
-                <a className="btn btn-ghost" href="/shop" onClick={handleShopClick()}>
-                  <span>{t("landing.browseInShop")}</span> <span className="arr">↗</span>
-                </a>
+                {showShop ? (
+                  <a className="btn btn-ghost" href="/shop" onClick={handleShopClick()}>
+                    <span>{t("landing.browseInShop")}</span> <span className="arr">↗</span>
+                  </a>
+                ) : null}
               </div>
               <div className="wa-join">
                 <span className="label">{t("cta.join.k")}</span>
@@ -1768,28 +1820,42 @@ export function LandingView({
               </p>
             </div>
             <div>
-              <div className="label">{t("foot.shop")}</div>
-              <a href="/shop?category=power-tools" onClick={handleShopClick("power-tools|tools")}>
-                {t("foot.s1")}
-              </a>
-              <a href="/shop?category=paint" onClick={handleShopClick("paint")}>
-                {t("foot.s2")}
-              </a>
-              <a
-                href="/shop?category=building-materials"
-                onClick={handleShopClick("building-materials")}
-              >
-                {t("foot.s3")}
-              </a>
-              <a
-                href="/shop?category=electrical"
-                onClick={handleShopClick("electrical|appliances")}
-              >
-                {t("foot.s4")}
-              </a>
-              <a href="/shop" className="foot-link" onClick={handleShopClick()}>
-                {t("nav.shop")} ↗
-              </a>
+              <div className="label">{t(showShop ? "foot.shop" : "nav.catalog")}</div>
+              {showShop ? (
+                <>
+                  <a
+                    href="/shop?category=power-tools"
+                    onClick={handleShopClick("power-tools|tools")}
+                  >
+                    {t("foot.s1")}
+                  </a>
+                  <a href="/shop?category=paint" onClick={handleShopClick("paint")}>
+                    {t("foot.s2")}
+                  </a>
+                  <a
+                    href="/shop?category=building-materials"
+                    onClick={handleShopClick("building-materials")}
+                  >
+                    {t("foot.s3")}
+                  </a>
+                  <a
+                    href="/shop?category=electrical"
+                    onClick={handleShopClick("electrical|appliances")}
+                  >
+                    {t("foot.s4")}
+                  </a>
+                  <a href="/shop" className="foot-link" onClick={handleShopClick()}>
+                    {t("nav.shop")} ↗
+                  </a>
+                </>
+              ) : (
+                <>
+                  <a href="#categories">{t("foot.s1")}</a>
+                  <a href="#categories">{t("foot.s2")}</a>
+                  <a href="#categories">{t("foot.s3")}</a>
+                  <a href="#categories">{t("foot.s4")}</a>
+                </>
+              )}
             </div>
             <div>
               <div className="label">{t("foot.co")}</div>

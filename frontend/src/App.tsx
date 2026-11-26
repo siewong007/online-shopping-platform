@@ -122,6 +122,7 @@ import {
   type AdminAuthState,
   type AdminTab
 } from "./app/adminHelpers";
+import { ADMIN_ENABLED, SHOP_ENABLED } from "./app/featureFlags";
 import {
   buildAdminTabSearch,
   buildShopFilterSearch,
@@ -262,7 +263,7 @@ export default function App() {
     legalSlugFromPath(window.location.pathname)
   );
   const [productDetailId, setProductDetailId] = useState<number | null>(() =>
-    productIdFromPath(window.location.pathname)
+    SHOP_ENABLED ? productIdFromPath(window.location.pathname) : null
   );
   const [storefront, setStorefront] = useState<StorefrontPayload | null>(null);
   const [isStorefrontFallback, setIsStorefrontFallback] = useState(false);
@@ -315,9 +316,11 @@ export default function App() {
   const [selectedPromotionId, setSelectedPromotionId] = useState<number | null>(null);
   const [voucherCode, setVoucherCode] = useState("");
   const [isCartOpen, setIsCartOpen] = useState(false);
-  const [isAccountOpen, setIsAccountOpen] = useState(() => Boolean(initialPasswordReset.token));
+  const [isAccountOpen, setIsAccountOpen] = useState(
+    () => SHOP_ENABLED && Boolean(initialPasswordReset.token)
+  );
   const [accountInitialView, setAccountInitialView] = useState<AccountAuthView | undefined>(() =>
-    initialPasswordReset.token ? "reset" : undefined
+    SHOP_ENABLED && initialPasswordReset.token ? "reset" : undefined
   );
   const [accountLookupOrderId, setAccountLookupOrderId] = useState<number | null>(null);
   const [pendingResetToken, setPendingResetToken] = useState<string | null>(
@@ -370,7 +373,7 @@ export default function App() {
   const [activeRoleId, setActiveRoleId] = useState<number | null>(null);
   const [adminMfaChallengeToken, setAdminMfaChallengeToken] = useState<string | null>(null);
   const [adminAuth, setAdminAuth] = useState<AdminAuthState>(() =>
-    getAuthToken() ? "checking" : "unauthenticated"
+    ADMIN_ENABLED && getAuthToken() ? "checking" : "unauthenticated"
   );
   const [currentAdmin, setCurrentAdmin] = useState<AdminMePayload | null>(null);
   const [adminCatalog, setAdminCatalog] = useState<AdminCatalogPayload>(EMPTY_ADMIN_CATALOG);
@@ -429,7 +432,7 @@ export default function App() {
   const { notify, notifyError } = useNotifications();
 
   useEffect(() => {
-    if (!initialPasswordReset.token) {
+    if (!SHOP_ENABLED || !initialPasswordReset.token) {
       return;
     }
 
@@ -443,6 +446,10 @@ export default function App() {
   // A hosted gateway redirects the shopper back after showing its payment result. The signed
   // server-to-server webhook remains the source of truth, so do not promise success here.
   useEffect(() => {
+    if (!SHOP_ENABLED) {
+      return;
+    }
+
     const paymentReturn = consumePaymentReturn(window.location.search);
     if (!paymentReturn.isPaymentReturn) {
       return;
@@ -905,9 +912,13 @@ export default function App() {
     nextView: Extract<View, "landing" | "store" | "admin">,
     storeFilterOverrides?: Partial<ShopFilterState>
   ) => {
+    const resolvedView =
+      (nextView === "store" && !SHOP_ENABLED) || (nextView === "admin" && !ADMIN_ENABLED)
+        ? "landing"
+        : nextView;
     startTransition(() => {
       const storeSearch =
-        nextView === "store"
+        resolvedView === "store"
           ? buildShopFilterSearch({
               q: storeFilterOverrides?.q ?? searchTerm,
               category: storeFilterOverrides?.category ?? selectedCategory,
@@ -928,15 +939,15 @@ export default function App() {
                   : activeJobId
             })
           : "";
-      const adminSearch = nextView === "admin" ? buildAdminTabSearch(adminTab) : "";
+      const adminSearch = resolvedView === "admin" ? buildAdminTabSearch(adminTab) : "";
       const nextPath =
-        nextView === "admin"
+        resolvedView === "admin"
           ? `/admin${adminSearch}`
-          : nextView === "store"
+          : resolvedView === "store"
             ? `/shop${storeSearch}`
             : "/";
       window.history.pushState({}, "", nextPath);
-      setView(nextView);
+      setView(resolvedView);
       window.scrollTo({ behavior: "auto", left: 0, top: 0 });
     });
   };
@@ -951,6 +962,7 @@ export default function App() {
   };
 
   const openProductDetail = (productId: number) => {
+    if (!SHOP_ENABLED) return;
     startTransition(() => {
       const state = {
         ekowayStorefrontProduct:
@@ -3037,6 +3049,10 @@ export default function App() {
   };
 
   const openShop = (categoryHint?: string) => {
+    if (!SHOP_ENABLED) {
+      openView("landing");
+      return;
+    }
     productReturnFocusRef.current = null;
     setReturnFocusProductId(null);
     let nextCategory = "all";
@@ -3069,8 +3085,8 @@ export default function App() {
           code="403"
           onGoHome={() => openView("landing")}
           onOpenLegal={openLegal}
-          onPrefetchShop={prefetchStorefront}
-          onShop={() => openShop()}
+          onPrefetchShop={SHOP_ENABLED ? prefetchStorefront : undefined}
+          onShop={SHOP_ENABLED ? () => openShop() : undefined}
         />
       </div>
     );
@@ -3083,8 +3099,8 @@ export default function App() {
           code="404"
           onGoHome={() => openView("landing")}
           onOpenLegal={openLegal}
-          onPrefetchShop={prefetchStorefront}
-          onShop={() => openShop()}
+          onPrefetchShop={SHOP_ENABLED ? prefetchStorefront : undefined}
+          onShop={SHOP_ENABLED ? () => openShop() : undefined}
         />
       </div>
     );
@@ -3101,7 +3117,7 @@ export default function App() {
           >
             <AdminLoginScreen
               challengeToken={adminAuth === "mfa-challenge" ? adminMfaChallengeToken : null}
-              onBackToStore={() => openShop()}
+              onBackToStore={() => (SHOP_ENABLED ? openShop() : openView("landing"))}
               onCancelChallenge={() => {
                 setAdminMfaChallengeToken(null);
                 setAdminAuth("unauthenticated");
@@ -3136,7 +3152,7 @@ export default function App() {
               isLoadingMoreOrders={isLoadingMoreOrders}
               isLoadingMoreSales={isLoadingMoreSales}
               onLoadMoreActivity={() => void loadMoreActivity()}
-              onBackToStore={() => openShop()}
+              onBackToStore={() => (SHOP_ENABLED ? openShop() : openView("landing"))}
               onChangeOwnPassword={changeOwnPassword}
               onChangeTab={selectAdminTab}
               onCloseChangePassword={() => setIsChangePasswordOpen(false)}
@@ -3228,17 +3244,18 @@ export default function App() {
         ? "app-shell landing-shell"
         : "app-shell storefront-app-shell";
 
-  const showDrawers = view === "landing" || view === "store" || view === "product";
+  const showDrawers =
+    SHOP_ENABLED && (view === "landing" || view === "store" || view === "product");
 
   return (
     <div className={publicShellClassName}>
       {view === "legal" && legalSlug ? (
         <Suspense fallback={<main className="loading-shell">{t("shop.loading")}</main>}>
           <LegalPage
-            onBack={() => openShop()}
+            onBack={SHOP_ENABLED ? () => openShop() : undefined}
             onHome={() => openView("landing")}
             onOpenLegal={openLegal}
-            onPrefetchShop={prefetchStorefront}
+            onPrefetchShop={SHOP_ENABLED ? prefetchStorefront : undefined}
             slug={legalSlug}
           />
         </Suspense>
@@ -3246,26 +3263,34 @@ export default function App() {
         <Suspense fallback={<main className="loading-shell">{t("shop.loading")}</main>}>
           <LandingView
             cartCount={cartCount}
-            onOpenAccount={() => {
-              if (!hasStartedOffersFetchRef.current) refreshPublicOffers();
-              if (returnedOrderIdRef.current != null && accountLookupOrderId == null) {
-                setAccountLookupOrderId(returnedOrderIdRef.current);
-              }
-              setAccountInitialView(undefined);
-              setIsCartOpen(false);
-              setIsAccountOpen(true);
-            }}
-            onOpenCart={() => {
-              if (!hasStartedOffersFetchRef.current) refreshPublicOffers();
-              setAccountInitialView(undefined);
-              setIsAccountOpen(false);
-              setIsCartOpen(true);
-            }}
+            onOpenAccount={
+              SHOP_ENABLED
+                ? () => {
+                    if (!hasStartedOffersFetchRef.current) refreshPublicOffers();
+                    if (returnedOrderIdRef.current != null && accountLookupOrderId == null) {
+                      setAccountLookupOrderId(returnedOrderIdRef.current);
+                    }
+                    setAccountInitialView(undefined);
+                    setIsCartOpen(false);
+                    setIsAccountOpen(true);
+                  }
+                : undefined
+            }
+            onOpenCart={
+              SHOP_ENABLED
+                ? () => {
+                    if (!hasStartedOffersFetchRef.current) refreshPublicOffers();
+                    setAccountInitialView(undefined);
+                    setIsAccountOpen(false);
+                    setIsCartOpen(true);
+                  }
+                : undefined
+            }
             onOpenLegal={openLegal}
-            onOpenShop={openShop}
-            onPreloadAccount={() => void preloadAccountDrawer()}
-            onPreloadCart={() => void preloadCartDrawer()}
-            onPrefetchStorefront={prefetchStorefront}
+            onOpenShop={SHOP_ENABLED ? openShop : undefined}
+            onPreloadAccount={SHOP_ENABLED ? () => void preloadAccountDrawer() : undefined}
+            onPreloadCart={SHOP_ENABLED ? () => void preloadCartDrawer() : undefined}
+            onPrefetchStorefront={SHOP_ENABLED ? prefetchStorefront : undefined}
           />
         </Suspense>
       ) : view === "store" && !storefront ? (
@@ -3523,11 +3548,13 @@ export default function App() {
           />
         </Suspense>
       ) : null}
-      <SupportChatEntry
-        customerAuthVersion={customerAuthVersion}
-        customerEmail={customerAccountEmail}
-        isSuppressed={isCartOpen || isAccountOpen || effectiveStorefrontFiltersOpen}
-      />
+      {SHOP_ENABLED ? (
+        <SupportChatEntry
+          customerAuthVersion={customerAuthVersion}
+          customerEmail={customerAccountEmail}
+          isSuppressed={isCartOpen || isAccountOpen || effectiveStorefrontFiltersOpen}
+        />
+      ) : null}
     </div>
   );
 }

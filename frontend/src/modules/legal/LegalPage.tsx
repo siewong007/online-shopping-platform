@@ -6,7 +6,7 @@ import { PublicSiteChrome } from "../../shared/components/PublicSiteChrome";
 import { getLegalDocument, type LegalSlug } from "./content";
 
 type LegalPageProps = {
-  onBack: () => void;
+  onBack?: () => void;
   onHome: () => void;
   onOpenLegal?: (slug: LegalSlug) => void;
   onPrefetchShop?: () => void;
@@ -78,12 +78,20 @@ export function LegalPage({ onBack, onHome, onOpenLegal, onPrefetchShop, slug }:
           ))}
 
           <div className="legal-page__actions">
-            <button className="solid-button" onClick={onBack} type="button">
-              {t("legal.backToStore")}
-            </button>
-            <button className="outline-button" onClick={onHome} type="button">
-              {t("legal.goHome")}
-            </button>
+            {onBack ? (
+              <>
+                <button className="solid-button" onClick={onBack} type="button">
+                  {t("legal.backToStore")}
+                </button>
+                <button className="outline-button" onClick={onHome} type="button">
+                  {t("legal.goHome")}
+                </button>
+              </>
+            ) : (
+              <button className="solid-button" onClick={onHome} type="button">
+                {t("legal.goHome")}
+              </button>
+            )}
           </div>
         </article>
       </main>

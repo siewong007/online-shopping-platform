@@ -1,5 +1,7 @@
 User-agent: *
 Allow: /
+# Remove Disallow: /shop once VITE_ENABLE_SHOP=true is enabled for launch.
+Disallow: /shop
 Disallow: /admin
 Disallow: /forbidden
 

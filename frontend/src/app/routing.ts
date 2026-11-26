@@ -1,4 +1,5 @@
 import type { AdminTab } from "./adminHelpers";
+import { DEFAULT_ROUTE_FEATURE_FLAGS, type RouteFeatureFlags } from "./featureFlags";
 import type { LegalSlug } from "../modules/legal/content";
 import { JOB_LENSES, type JobLensId } from "../modules/storefront/jobLenses";
 import type { StorefrontSort } from "../types";
@@ -138,11 +139,14 @@ function normalizePath(pathname: string): string {
   return pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
 }
 
-export function viewFromPath(pathname: string): View {
+export function viewFromPath(
+  pathname: string,
+  flags: RouteFeatureFlags = DEFAULT_ROUTE_FEATURE_FLAGS
+): View {
   const normalized = normalizePath(pathname);
-  if (normalized === "/admin") return "admin";
-  if (productIdFromPath(normalized) !== null) return "product";
-  if (normalized === "/shop") return "store";
+  if (normalized === "/admin") return flags.adminEnabled ? "admin" : "not-found";
+  if (productIdFromPath(normalized) !== null) return flags.shopEnabled ? "product" : "not-found";
+  if (normalized === "/shop") return flags.shopEnabled ? "store" : "not-found";
   if (normalized === "/forbidden") return "forbidden";
   if (legalSlugFromPath(normalized) !== null) return "legal";
   if (normalized === "/") return "landing";

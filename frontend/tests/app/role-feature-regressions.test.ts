@@ -100,11 +100,23 @@ describe("adminHelpers role subset and management helpers", () => {
 });
 
 describe("routing trailing-slash and PostgreSQL integer ID handling", () => {
-  test("accepts trailing slashes on storefront, legal, and PDP routes", () => {
-    expect(viewFromPath("/shop/")).toBe("store");
+  test("hides /shop, PDP, and /admin routes as not-found when feature flags are off", () => {
+    expect(viewFromPath("/")).toBe("landing");
     expect(viewFromPath("/privacy/")).toBe("legal");
+    expect(viewFromPath("/shop")).toBe("not-found");
+    expect(viewFromPath("/shop/")).toBe("not-found");
+    expect(viewFromPath("/shop/products/42/")).toBe("not-found");
+    expect(viewFromPath("/admin")).toBe("not-found");
+    expect(viewFromPath("/admin/")).toBe("not-found");
+  });
+
+  test("accepts trailing slashes on storefront, legal, admin, and PDP routes when enabled", () => {
+    const enabled = { shopEnabled: true, adminEnabled: true };
+    expect(viewFromPath("/shop/", enabled)).toBe("store");
+    expect(viewFromPath("/admin/", enabled)).toBe("admin");
+    expect(viewFromPath("/privacy/", enabled)).toBe("legal");
     expect(legalSlugFromPath("/privacy/")).toBe("privacy");
-    expect(viewFromPath("/shop/products/42/")).toBe("product");
+    expect(viewFromPath("/shop/products/42/", enabled)).toBe("product");
     expect(productIdFromPath("/shop/products/42/")).toBe(42);
   });
 
@@ -112,7 +124,9 @@ describe("routing trailing-slash and PostgreSQL integer ID handling", () => {
     expect(productIdFromPath("/shop/products/0")).toBeNull();
     expect(productIdFromPath("/shop/products/2147483647")).toBe(2147483647);
     expect(productIdFromPath("/shop/products/999999999999")).toBeNull();
-    expect(viewFromPath("/shop/products/999999999999")).toBe("not-found");
+    expect(
+      viewFromPath("/shop/products/999999999999", { shopEnabled: true, adminEnabled: true })
+    ).toBe("not-found");
   });
 });
 

@@ -134,6 +134,8 @@ jobs:
             --cache-to type=gha,mode=max \
             --load \
             --build-arg VITE_API_URL= \
+            --build-arg VITE_ENABLE_SHOP=false \
+            --build-arg VITE_ENABLE_ADMIN=false \
             --build-arg VITE_ENABLE_DELIVERY=false \
             --build-arg VITE_TURNSTILE_SITE_KEY=0x4AAAAAAExJ1ddYQ-cmc9DX \
             --label "org.opencontainers.image.revision=$DEPLOY_SHA" \

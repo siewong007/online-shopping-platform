@@ -8,7 +8,7 @@ type StatusPageProps = {
   onGoHome: () => void;
   onOpenLegal?: (slug: LegalSlug) => void;
   onPrefetchShop?: () => void;
-  onShop: () => void;
+  onShop?: () => void;
 };
 
 const KEYS_BY_CODE: Record<
@@ -57,9 +57,11 @@ export function StatusPage({
             <button className="solid-button" onClick={onGoHome} type="button">
               {t("status.goHome")}
             </button>
-            <button className="outline-button" onClick={onShop} type="button">
-              {t("status.browseStore")}
-            </button>
+            {onShop ? (
+              <button className="outline-button" onClick={onShop} type="button">
+                {t("status.browseStore")}
+              </button>
+            ) : null}
           </div>
         </section>
       </main>

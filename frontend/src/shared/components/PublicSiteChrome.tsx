@@ -21,7 +21,7 @@ export function PublicSiteChrome({
   onHome: () => void;
   onOpenLegal?: (slug: LegalSlug) => void;
   onPrefetchShop?: () => void;
-  onShop: () => void;
+  onShop?: () => void;
   children: ReactNode;
 }) {
   const { t } = useI18n();
@@ -55,19 +55,21 @@ export function PublicSiteChrome({
 
         <div className="public-header__utils">
           <LangToggle />
-          <a
-            className="public-header__shop"
-            href="/shop"
-            onClick={(event) => {
-              if (!isPlainLeftClick(event)) return;
-              event.preventDefault();
-              onShop();
-            }}
-            onFocus={onPrefetchShop}
-            onMouseEnter={onPrefetchShop}
-          >
-            {t("nav.shop")} <span aria-hidden="true">↗</span>
-          </a>
+          {onShop ? (
+            <a
+              className="public-header__shop"
+              href="/shop"
+              onClick={(event) => {
+                if (!isPlainLeftClick(event)) return;
+                event.preventDefault();
+                onShop();
+              }}
+              onFocus={onPrefetchShop}
+              onMouseEnter={onPrefetchShop}
+            >
+              {t("nav.shop")} <span aria-hidden="true">↗</span>
+            </a>
+          ) : null}
         </div>
       </header>
 

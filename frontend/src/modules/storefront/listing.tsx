@@ -99,8 +99,7 @@ export function ListingStockLine({ product }: { product: Product }) {
   );
 }
 
-// Shared missing-image / real-image media button for both listing modes — consistent
-// treatment everywhere, per design/SYSTEM.md §6 and design/assets/ICON-GUIDE.md.
+// Shared missing-image / real-image media button used across listing and product views.
 export function ListingProductMedia({
   onOpen,
   priority = false,

@@ -13,6 +13,10 @@ COPY . .
 # without a build-time override.
 ARG VITE_API_URL=
 ENV VITE_API_URL=$VITE_API_URL
+ARG VITE_ENABLE_SHOP=false
+ENV VITE_ENABLE_SHOP=$VITE_ENABLE_SHOP
+ARG VITE_ENABLE_ADMIN=false
+ENV VITE_ENABLE_ADMIN=$VITE_ENABLE_ADMIN
 ARG VITE_ENABLE_DELIVERY=false
 ENV VITE_ENABLE_DELIVERY=$VITE_ENABLE_DELIVERY
 # Public Cloudflare Turnstile site key — safe to bake into the bundle; the paired secret
