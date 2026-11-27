@@ -8,7 +8,7 @@ Follow the [Quick Start](./README.md#quick-start) in `README.md` to start Postgr
 
 ## Workflow
 
-1. Create a focused branch off `main` (or `master`):
+1. Create a focused branch off `master`:
    ```bash
    git checkout -b feat/<short-description>
    ```

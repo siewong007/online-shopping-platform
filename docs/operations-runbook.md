@@ -207,7 +207,7 @@ sudo bash /opt/online-shopping/releases/"$(cat /opt/online-shopping/current-tag)
 
 #### Match the Git pin immediately (if run manually)
 
-Do **not** push unrelated changes to `main` until the Git repo's pinned `postgres:` tag matches the live cluster — otherwise the next automated deploy will recreate the old engine against the new cluster and crash-loop:
+Do **not** push unrelated changes to `master` until the Git repo's pinned `postgres:` tag matches the live cluster — otherwise the next automated deploy will recreate the old engine against the new cluster and crash-loop:
 
 ```bash
 rg -l 'postgres:19beta1' deploy .github scripts docker-compose.yml README.md CLAUDE.md
