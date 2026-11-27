@@ -211,14 +211,72 @@ jobs:
             -o StrictHostKeyChecking=yes \
             -o "UserKnownHostsFile=$RUNNER_TEMP/vps-known-hosts" \
             "$VPS_USER@$VPS_HOST" \
-            "set -eu
-             for target in /tmp /opt; do
-               available=\$(df --output=avail -B1 \"\$target\" | tail -n 1 | tr -d ' ')
-               if [ \"\$available\" -lt $required_bytes ]; then
-                 echo \"Insufficient free space on \$target for a protected deployment\" >&2
-                 exit 1
-               fi
-             done"
+            "bash -s -- $required_bytes" <<'REMOTE_EOF'
+          set -euo pipefail
+          required_bytes=$1
+          mkdir -p /run/lock
+          exec 7>/run/lock/online-shopping-disk-prune.lock
+          flock 7
+
+          has_space() {
+            local target available
+            for target in /tmp /opt; do
+              available=$(df --output=avail -B1 "$target" | tail -n 1 | tr -d ' ')
+              if [ "$available" -lt "$required_bytes" ]; then
+                return 1
+              fi
+            done
+            return 0
+          }
+
+          if ! has_space; then
+            echo "Low disk space detected (required >= ${required_bytes} bytes); pruning stale VPS artifacts..."
+            df -h / /tmp /opt || true
+
+            find /tmp -maxdepth 1 -type f \( -name 'online-shopping-*.tar.gz' -o -name 'online-shopping-*.tar.gz.part' -o -name 'online-shopping-staging-*.tar.gz' -o -name 'online-shopping-staging-*.tar.gz.part' \) -mmin +60 -delete 2>/dev/null || true
+
+            for app_dir in /opt/online-shopping /opt/online-shopping-staging; do
+              [ -d "$app_dir/releases" ] || continue
+              find "$app_dir/releases" -maxdepth 1 -mindepth 1 -type d -name '*.incoming' -mmin +60 -exec rm -rf -- {} + 2>/dev/null || true
+              current_tag=""
+              if [ -s "$app_dir/current-tag" ]; then
+                read -r current_tag < "$app_dir/current-tag" || current_tag=""
+              fi
+              if [[ "$current_tag" =~ ^[0-9a-f]{7,40}$ ]]; then
+                for rel_dir in "$app_dir/releases"/*; do
+                  [ -d "$rel_dir" ] || continue
+                  rel_base=${rel_dir##*/}
+                  case "$rel_base" in
+                    "$current_tag"|*.incoming) continue ;;
+                    *) rm -rf -- "$rel_dir" || true ;;
+                  esac
+                done
+              fi
+            done
+
+            docker builder prune -af || true
+            docker image prune -f || true
+            docker image prune -af --filter "until=24h" || true
+            journalctl --vacuum-size=200M || true
+            apt-get clean || true
+
+            echo "Disk space after stale cleanup:"
+            df -h / /tmp /opt || true
+          fi
+
+          for target in /tmp /opt; do
+            available=$(df --output=avail -B1 "$target" | tail -n 1 | tr -d ' ')
+            if [ "$available" -lt "$required_bytes" ]; then
+              {
+                echo "Insufficient free space on $target for a protected deployment (available=${available} bytes, required=${required_bytes} bytes)"
+                df -h / /tmp /opt || true
+                docker system df || true
+                du -xh --max-depth=2 /tmp /opt /var/log /var/lib/docker 2>/dev/null | sort -h | tail -n 30 || true
+              } >&2
+              exit 1
+            fi
+          done
+          REMOTE_EOF
 
       - name: Upload staging release to the VPS
         shell: bash
