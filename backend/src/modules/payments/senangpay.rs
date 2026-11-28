@@ -1,7 +1,7 @@
 use std::{env, fmt::Write};
 
 use anyhow::{Result, anyhow, bail};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::Deserialize;
 use sha2::Sha256;
 use sqlx::PgPool;

@@ -1,7 +1,7 @@
 use std::{env, fmt::Write, sync::OnceLock, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use reqwest::{Client, Url};
 use serde::Deserialize;
 use serde_json::Value;

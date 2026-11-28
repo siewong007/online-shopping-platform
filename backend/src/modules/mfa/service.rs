@@ -261,22 +261,22 @@ fn build_totp(
     secret: &[u8],
     issuer: Option<String>,
     account_name: String,
-) -> Result<totp_rs::TOTP> {
-    totp_rs::TOTP::new(
-        totp_rs::Algorithm::SHA1,
-        6,
-        TOTP_ALLOWED_STEP_DRIFT as u8,
-        TOTP_STEP_SECONDS,
-        secret.to_vec(),
-        issuer,
-        account_name,
-    )
-    .map_err(|error| anyhow::anyhow!("TOTP parameters are invalid: {error}"))
+) -> Result<totp_rs::Totp> {
+    totp_rs::Builder::new()
+        .with_algorithm(totp_rs::Algorithm::SHA1)
+        .with_digits(6)
+        .with_skew(TOTP_ALLOWED_STEP_DRIFT as u16)
+        .with_step_duration(TOTP_STEP_SECONDS)
+        .with_secret(secret.to_vec())
+        .with_issuer(issuer)
+        .with_account_name(account_name)
+        .build()
+        .map_err(|error| anyhow::anyhow!("TOTP parameters are invalid: {error}"))
 }
 
 /// Verifies `code` against the current and adjacent time steps using constant-time byte
 /// comparisons across all drift steps, returning the matched step index so replays can be rejected.
-fn verify_totp_code(totp: &totp_rs::TOTP, code: &str) -> Option<i64> {
+fn verify_totp_code(totp: &totp_rs::Totp, code: &str) -> Option<i64> {
     let now_step = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
@@ -286,7 +286,7 @@ fn verify_totp_code(totp: &totp_rs::TOTP, code: &str) -> Option<i64> {
     let mut matched = None;
     for offset in 0..=TOTP_ALLOWED_STEP_DRIFT * 2 {
         let step = (now_step + offset).saturating_sub(TOTP_ALLOWED_STEP_DRIFT);
-        let candidate = totp.generate(step * TOTP_STEP_SECONDS);
+        let candidate = totp.generate(step * TOTP_STEP_SECONDS).to_string();
         if constant_time_eq(normalized.as_bytes(), candidate.as_bytes()) && matched.is_none() {
             matched = Some(step as i64);
         }
@@ -382,10 +382,11 @@ pub async fn begin_enrollment(
         identity.username.clone(),
     )
     .map_err(map_mfa_error("enrollment start"))?;
-    let otpauth_url = totp.get_url();
-    let secret_base32 = totp_rs::Secret::Raw(secret.clone())
-        .to_encoded()
-        .to_string();
+    let otpauth_url = totp
+        .to_url()
+        .map_err(|error| anyhow::anyhow!("TOTP otpauth URL generation failed: {error}"))
+        .map_err(map_mfa_error("enrollment start"))?;
+    let secret_base32 = totp.secret().to_base32();
 
     let (ciphertext, nonce) = encrypt_secret_v2(key, &secret, identity.user_id)
         .map_err(map_mfa_error("enrollment start"))?;
@@ -1201,8 +1202,8 @@ mod tests {
             .unwrap()
             .as_secs()
             / 30;
-        let current = totp.generate(now_step * 30);
-        let previous = totp.generate((now_step - 1) * 30);
+        let current = totp.generate(now_step * 30).to_string();
+        let previous = totp.generate((now_step - 1) * 30).to_string();
         assert!(verify_totp_code(&totp, &current).is_some());
         assert!(verify_totp_code(&totp, &previous).is_some());
         // A malformed code never matches.

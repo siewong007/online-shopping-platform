@@ -14,26 +14,24 @@ fn app_with_mfa(pool: PgPool) -> Router {
 /// A six-digit code for `now_step + step_offset`, letting fast tests advance cleanly across
 /// distinct 30s windows within the server's `±1` step drift allowance.
 fn totp_code_with_offset(secret_base32: &str, step_offset: i64) -> String {
-    let secret = totp_rs::Secret::Encoded(secret_base32.to_string())
-        .to_bytes()
+    let secret = totp_rs::Secret::try_from_base32(secret_base32)
         .expect("enrollment returns a valid base32 secret");
-    let totp = totp_rs::TOTP::new(
-        totp_rs::Algorithm::SHA1,
-        6,
-        1,
-        30,
-        secret,
-        None,
-        "mfa-test".to_string(),
-    )
-    .expect("TOTP parameters are fixed by the server");
+    let totp = totp_rs::Builder::new()
+        .with_algorithm(totp_rs::Algorithm::SHA1)
+        .with_digits(6)
+        .with_skew(1)
+        .with_step_duration(30)
+        .with_secret(secret)
+        .with_account_name("mfa-test")
+        .build()
+        .expect("TOTP parameters are fixed by the server");
     let now_step = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("system time is after epoch")
         .as_secs()
         / 30;
     let target_step = (now_step as i64 + step_offset).max(0) as u64;
-    totp.generate(target_step * 30)
+    totp.generate(target_step * 30).to_string()
 }
 
 fn current_totp_code(secret_base32: &str) -> String {
@@ -227,7 +225,7 @@ async fn five_wrong_codes_exhaust_the_login_challenge(pool: PgPool) {
         app.clone(),
         "/api/admin/mfa/enrollment/verify",
         Some(session_token),
-        Some(json!({ "code": totp_code_with_offset(secret_base32, -1) })),
+        Some(json!({ "code": totp_code_with_offset(secret_base32, 0) })),
     )
     .await;
     assert_eq!(confirm_status, StatusCode::OK, "{confirm_status}");
@@ -279,7 +277,7 @@ async fn five_wrong_codes_exhaust_the_login_challenge(pool: PgPool) {
         None,
         Some(json!({
             "challenge_token": fresh_challenge["challenge_token"],
-            "code": current_totp_code(secret_base32),
+            "code": totp_code_with_offset(secret_base32, 1),
         })),
     )
     .await;
