@@ -28,7 +28,7 @@ sha2 = "0.11"
 sqlx = { version = "0.8", features = ["postgres", "runtime-tokio-rustls", "macros", "migrate", "uuid"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time"] }
 totp-rs = { version = "6.0", features = ["gen_secret", "otpauth"] }
-tower-http = { version = "0.6", features = ["compression-br", "compression-gzip", "cors", "trace"] }
+tower-http = { version = "0.7", features = ["compression-br", "compression-gzip", "cors", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
