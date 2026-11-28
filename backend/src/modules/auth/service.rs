@@ -17,7 +17,10 @@ use crate::{
     db,
     error::HttpError,
     modules::audit,
-    security::{generate_session_token, hash_password, sha256_hex, verify_password_or_dummy_async},
+    security::{
+        generate_session_token, hash_admin_password_async, sha256_hex,
+        verify_admin_password_or_dummy_async,
+    },
 };
 
 use super::{
@@ -45,7 +48,9 @@ pub(crate) fn admin_login_throttle_key(username: &str) -> String {
 fn username_login_lock(username_key: &str) -> Arc<AsyncMutex<()>> {
     static LOCKS: OnceLock<StdMutex<HashMap<String, Arc<AsyncMutex<()>>>>> = OnceLock::new();
     let map = LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
-    let mut guard = map.lock().expect("login lock map");
+    let mut guard = map
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if guard.len() > 2048 {
         guard.retain(|_, lock| Arc::strong_count(lock) > 1);
     }
@@ -70,7 +75,7 @@ pub async fn ensure_seed_admin(pool: &PgPool) -> Result<()> {
     let password = validated_seed_password(env::var("ADMIN_SEED_PASSWORD").ok())?;
 
     let role = repository::fetch_super_admin_role(pool).await?;
-    let password_hash = hash_password(&password)?;
+    let password_hash = hash_admin_password_async(password).await?;
 
     repository::create_admin_user(
         pool,
@@ -121,7 +126,9 @@ pub async fn login(
     }
 
     let throttle_key = admin_login_throttle_key(username);
-    let lock = username_login_lock(&sha256_hex(throttle_key.as_bytes()));
+    let lock = username_login_lock(&sha256_hex(
+        format!("{throttle_key}:{source_ip}").as_bytes(),
+    ));
     let _login_guard = lock.lock().await;
 
     let (failures_for_username, failures_from_ip) =
@@ -143,7 +150,7 @@ pub async fn login(
         .as_ref()
         .filter(|user| user.is_active)
         .map(|user| user.password_hash.clone());
-    let password_matches = verify_password_or_dummy_async(password.to_string(), active_hash)
+    let password_matches = verify_admin_password_or_dummy_async(password.to_string(), active_hash)
         .await
         .map_err(map_auth_lookup_error)?;
 
@@ -178,7 +185,8 @@ pub async fn login(
         });
     }
 
-    if let Err(error) = repository::clear_admin_login_failures(pool, &throttle_key).await {
+    if let Err(error) = repository::clear_admin_login_failures(pool, &throttle_key, source_ip).await
+    {
         tracing::warn!("failed to clear admin login failures: {error:?}");
     }
 
@@ -353,6 +361,13 @@ pub async fn build_auth_payload(
 }
 
 fn map_auth_lookup_error(error: anyhow::Error) -> HttpError {
+    if crate::security::is_argon2_busy_error(&error) {
+        tracing::warn!("admin auth throttled by Argon2 concurrency guard: {error:?}");
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Authentication service is temporarily busy. Please try again shortly.".to_string(),
+        );
+    }
     tracing::error!("admin auth lookup failed: {error:?}");
     (
         StatusCode::INTERNAL_SERVER_ERROR,

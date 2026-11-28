@@ -23,7 +23,12 @@ pub async fn login(
     service::login(
         &state.pool,
         &input,
-        &client_ip::rate_limit_ip(&headers, peer, state.trust_proxy),
+        &client_ip::rate_limit_ip_with_options(
+            &headers,
+            peer,
+            state.trust_proxy,
+            state.trust_cloudflare_header,
+        ),
     )
     .await
     .map(Json)

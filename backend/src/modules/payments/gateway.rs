@@ -45,6 +45,8 @@ pub struct GatewayReconciliationResult {
     pub provider: String,
     pub status: String,
     pub changed: bool,
+    pub newly_captured: bool,
+    pub newly_refunded_cents: i32,
 }
 
 /// Boundary implemented by each hosted-checkout provider. Webhook verification intentionally

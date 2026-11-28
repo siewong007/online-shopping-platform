@@ -177,9 +177,12 @@ export function MfaCard({ onChanged, statusVersion = 0 }: MfaCardProps) {
   }, [notifyError, statusVersion]);
 
   const handleStartEnrollment = async () => {
+    if (!password) return;
     setIsBusy(true);
     try {
-      setEnrollment(await startMfaEnrollment());
+      const started = await startMfaEnrollment(password);
+      setEnrollment(started);
+      setPassword("");
     } catch (error) {
       notifyError(error, { operation: "mfa-enroll", scope: "team-mfa" });
     } finally {
@@ -383,10 +386,19 @@ export function MfaCard({ onChanged, statusVersion = 0 }: MfaCardProps) {
       ) : (
         <>
           <p>Add an authenticator app so sign-ins need a rotating six-digit code.</p>
+          <label className="admin-field">
+            Confirm current password
+            <input
+              autoComplete="current-password"
+              onChange={(event) => setPassword(event.target.value)}
+              type="password"
+              value={password}
+            />
+          </label>
           <div className="form-actions">
             <button
               className="solid-button"
-              disabled={isBusy}
+              disabled={isBusy || !password}
               onClick={() => void handleStartEnrollment()}
               type="button"
             >

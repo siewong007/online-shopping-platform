@@ -1,7 +1,8 @@
 import { normalizeError } from "../notifications/errors";
 import type { ValidationFieldError } from "../notifications/types";
 
-const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:4000";
+const API_URL =
+  import.meta.env.VITE_API_URL ?? (import.meta.env.DEV ? "http://localhost:4000" : "");
 const AUTH_TOKEN_STORAGE_KEY = "depot_admin_token";
 const CUSTOMER_TOKEN_STORAGE_KEY = "depot_customer_token";
 const SUPPORT_TOKEN_STORAGE_KEY = "depot_support_token";
@@ -60,6 +61,7 @@ let customerAuthToken = readStoredToken(CUSTOMER_TOKEN_STORAGE_KEY);
 let supportAuthToken = readStoredToken(SUPPORT_TOKEN_STORAGE_KEY);
 let onUnauthorized: (() => void) | null = null;
 const customerUnauthorizedListeners = new Set<() => void>();
+const supportUnauthorizedListeners = new Set<() => void>();
 let onApiUnavailable: (() => void) | null = null;
 
 function readStoredToken(key: string): string | null {
@@ -316,6 +318,13 @@ export function subscribeCustomerUnauthorized(callback: () => void): () => void 
   };
 }
 
+export function subscribeSupportUnauthorized(callback: () => void): () => void {
+  supportUnauthorizedListeners.add(callback);
+  return () => {
+    supportUnauthorizedListeners.delete(callback);
+  };
+}
+
 export function setOnApiUnavailable(callback: (() => void) | null): void {
   onApiUnavailable = callback;
 }
@@ -327,6 +336,12 @@ function handleUnauthorized(response: Response, scope: AuthScope): void {
   if (scope === "customer") {
     setCustomerAuthToken(null);
     for (const listener of customerUnauthorizedListeners) {
+      listener();
+    }
+  }
+  if (scope === "support") {
+    setSupportAuthToken(null);
+    for (const listener of supportUnauthorizedListeners) {
       listener();
     }
   }
@@ -403,7 +418,7 @@ export async function requestBlob(
   try {
     response = await performFetch(path, init, scope);
   } catch (error) {
-    onApiUnavailable?.();
+    if (!(error instanceof ApiError) || error.isNetworkError) onApiUnavailable?.();
     throw error;
   }
 

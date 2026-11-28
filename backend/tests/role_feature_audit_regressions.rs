@@ -123,7 +123,7 @@ async fn partial_invoice_payment_sets_partial_status_blocks_stock_release_and_en
     .await;
     assert_eq!(final_pay_status, StatusCode::CREATED, "{final_pay_body}");
 
-    let (paid_status, points_after_paid): (String, i32) = sqlx::query_as(
+    let (paid_status, points_after_paid): (String, i64) = sqlx::query_as(
         r#"
         SELECT m.payment_status, p.points_balance
         FROM order_sales_meta m
@@ -158,7 +158,7 @@ async fn partial_invoice_payment_sets_partial_status_blocks_stock_release_and_en
     .await;
     assert_eq!(failed_pay_status, StatusCode::CREATED, "{failed_pay_body}");
 
-    let points_after_failed = sqlx::query_scalar::<_, i32>(
+    let points_after_failed = sqlx::query_scalar::<_, i64>(
         "SELECT points_balance FROM customer_portal_profiles WHERE LOWER(customer_email) = 'invoice-partial@example.com'",
     )
     .fetch_one(&pool)
@@ -209,14 +209,14 @@ async fn partial_refund_preserves_loyalty_while_full_refund_reverses_it(pool: Pg
     assert_eq!(pay_status, StatusCode::CREATED, "{pay_body}");
     let payment_id = pay_body["id"].as_i64().expect("payment id");
 
-    let (points_initial, spend_initial, count_initial): (i32, i32, i32) = sqlx::query_as(
+    let (points_initial, spend_initial, count_initial): (i64, i64, i32) = sqlx::query_as(
         "SELECT points_balance, lifetime_purchase_cents, total_orders FROM customer_portal_profiles WHERE LOWER(customer_email) = 'refund-loyalty@example.com'",
     )
     .fetch_one(&pool)
     .await
     .expect("initial profile");
     assert!(points_initial > 0);
-    assert_eq!(spend_initial, order_total);
+    assert_eq!(spend_initial, i64::from(order_total));
     assert_eq!(count_initial, 1);
 
     // Prepare gateway identity on the captured payment to exercise partial + full gateway refunds.
@@ -252,8 +252,8 @@ async fn partial_refund_preserves_loyalty_while_full_refund_reverses_it(pool: Pg
 
     let (meta_status_after_partial, points_after_partial, spend_after_partial, count_after_partial): (
         String,
-        i32,
-        i32,
+        i64,
+        i64,
         i32,
     ) = sqlx::query_as(
         r#"
@@ -297,8 +297,8 @@ async fn partial_refund_preserves_loyalty_while_full_refund_reverses_it(pool: Pg
 
     let (meta_status_after_full, points_after_full, spend_after_full, count_after_full): (
         String,
-        i32,
-        i32,
+        i64,
+        i64,
         i32,
     ) = sqlx::query_as(
         r#"
@@ -631,8 +631,10 @@ async fn rbac_role_matrix_split_updates_cross_domain_reads_and_zero_permission(p
     )
     .await;
     common::create_admin(&pool, "Zero Permissions", "zero-actor", "secret123").await;
+    common::create_admin(&pool, "Super Admin", "matrix-pay-admin", "secret123").await;
 
     let app = common::app(pool.clone());
+    let pay_admin_token = common::login(app.clone(), "matrix-pay-admin", "secret123").await;
     let (o_status, o_body) = common::request(
         app.clone(),
         Method::POST,
@@ -647,6 +649,26 @@ async fn rbac_role_matrix_split_updates_cross_domain_reads_and_zero_permission(p
     .await;
     assert_eq!(o_status, StatusCode::CREATED, "{o_body}");
     let order_id = o_body["id"].as_i64().expect("order id");
+    let order_total = o_body["total_cents"].as_i64().expect("order total");
+
+    // Settle payment so loyalty profile creation is triggered for customer-portal verification.
+    let (pay_status, pay_body) = common::request(
+        app.clone(),
+        Method::POST,
+        "/api/admin/payments",
+        Some(&pay_admin_token),
+        Some(json!({
+            "order_id": order_id,
+            "idempotency_key": format!("rbac-matrix-pay-{order_id}"),
+            "amount_cents": order_total,
+            "method": "Cash",
+            "status": "Captured",
+            "reference": "RBAC-1",
+            "notes": ""
+        })),
+    )
+    .await;
+    assert_eq!(pay_status, StatusCode::CREATED, "{pay_body}");
 
     // 1. Fulfillment Lead & Fulfillment Only: stock & fulfillment allowed, catalog metadata & unpermitted order editing blocked.
     let lead_token = common::login(app.clone(), "lead-actor", "secret123").await;
@@ -923,5 +945,308 @@ async fn customer_optional_routes_support_revocation_and_validation_messages(poo
     assert_eq!(
         err.to_string(),
         "Select a specific category before creating a product."
+    );
+}
+
+#[sqlx::test]
+async fn gateway_refund_unknown_lock_reconcile_capture_guard_and_net_revenue(pool: PgPool) {
+    common::publish_seed_products(&pool).await;
+    common::create_admin(&pool, "Super Admin", "reconcile-admin", "secret123").await;
+    let app = common::app(pool.clone());
+    let token = common::login(app.clone(), "reconcile-admin", "secret123").await;
+
+    // Order 1: gateway payment -> partial refund #1 -> Unknown #2 blocks #3 -> webhook/sync
+    // reconciles #2 -> full out-of-band refund -> re-delivered Captured webhook does not re-capture.
+    let (o1_status, o1_body) = common::request(
+        app.clone(),
+        Method::POST,
+        "/api/checkout",
+        None,
+        Some(json!({
+            "customer_name": "Gateway Reconcile",
+            "customer_email": "gateway-reconcile@example.com",
+            "items": [{ "product_id": 1, "quantity": 2 }]
+        })),
+    )
+    .await;
+    assert_eq!(o1_status, StatusCode::CREATED, "{o1_body}");
+    let order1_id = o1_body["id"].as_i64().expect("order1 id") as i32;
+    let order1_total = o1_body["total_cents"].as_i64().expect("order1 total") as i32;
+
+    let (p1_status, p1_body) = common::request(
+        app.clone(),
+        Method::POST,
+        "/api/admin/payments",
+        Some(&token),
+        Some(json!({
+            "order_id": order1_id,
+            "idempotency_key": format!("gw-cap-{order1_id}"),
+            "amount_cents": order1_total,
+            "method": "Card",
+            "status": "Captured",
+            "reference": "hp_pay_reconcile_1",
+            "notes": ""
+        })),
+    )
+    .await;
+    assert_eq!(p1_status, StatusCode::CREATED, "{p1_body}");
+    let p1_id = p1_body["id"].as_i64().expect("p1 id") as i32;
+
+    sqlx::query(
+        "UPDATE payments SET provider = 'hitpay', provider_order_id = $2, provider_request_id = 'hp_req_reconcile_1', provider_payment_id = 'hp_pay_reconcile_1', currency = 'MYR' WHERE id = $1",
+    )
+    .bind(p1_id)
+    .bind(format!("order-{order1_id}"))
+    .execute(&pool)
+    .await
+    .expect("mark p1 as hitpay");
+
+    // Partial refund #1 (400 cents)
+    let prep1 = db::prepare_gateway_refund(
+        &pool,
+        p1_id,
+        "hitpay",
+        Some(400),
+        "ref-1",
+        "reconcile-admin",
+    )
+    .await
+    .expect("prepare partial #1");
+    db::complete_gateway_refund(
+        &pool,
+        prep1.refund_id,
+        "hp_ref_1",
+        "hp_pay_reconcile_1",
+        400,
+        "MYR",
+    )
+    .await
+    .expect("complete partial #1");
+
+    // Re-applying Captured event on an already-Captured / partially-refunded payment must NOT
+    // emit a new capture notification (`newly_captured_order_id == None`).
+    let dup_capture = db::apply_verified_gateway_payment_event(
+        &pool,
+        &db::VerifiedGatewayPaymentEvent {
+            provider: "hitpay",
+            event_key: "reconcile:hp_req_reconcile_1:partial_refund",
+            provider_order_id: &format!("order-{order1_id}"),
+            provider_request_id: "hp_req_reconcile_1",
+            provider_payment_id: "hp_pay_reconcile_1",
+            amount_cents: order1_total,
+            currency: "MYR",
+            status: db::GatewayPaymentStatus::Captured,
+            message: "reconcile check",
+            payload_sha256: "abc123",
+        },
+    )
+    .await
+    .expect("apply terminal captured event");
+    assert_eq!(dup_capture.newly_captured_order_id, None);
+
+    // Partial refund #2 (300 cents) transitions to Unknown on uncertain gateway failure.
+    let prep2 = db::prepare_gateway_refund(
+        &pool,
+        p1_id,
+        "hitpay",
+        Some(300),
+        "ref-2",
+        "reconcile-admin",
+    )
+    .await
+    .expect("prepare partial #2");
+    db::fail_gateway_refund(&pool, prep2.refund_id, "gateway timeout", true)
+        .await
+        .expect("mark #2 Unknown");
+
+    // Further refunds must fail closed until Unknown #2 is reconciled.
+    let blocked_err = db::prepare_gateway_refund(
+        &pool,
+        p1_id,
+        "hitpay",
+        Some(100),
+        "ref-3",
+        "reconcile-admin",
+    )
+    .await
+    .expect_err("Unknown refund must block #3");
+    assert!(
+        blocked_err.to_string().contains("uncertain outcome"),
+        "unexpected error: {blocked_err}"
+    );
+
+    // Reconcile/sync with provider reporting 700 cents total refunded -> resolves #2 to Succeeded.
+    let delta = db::settle_reconciled_gateway_refunds_with_delta(&pool, p1_id, Some(700), false)
+        .await
+        .expect("settle #2 via reconcile");
+    assert_eq!(delta, 300);
+
+    let ref2_status =
+        sqlx::query_scalar::<_, String>("SELECT status FROM payment_refunds WHERE id = $1")
+            .bind(prep2.refund_id)
+            .fetch_one(&pool)
+            .await
+            .expect("ref2 status");
+    assert_eq!(ref2_status, "Succeeded");
+
+    // Out-of-band/webhook full refund sync completes the remainder.
+    let oob_delta =
+        db::settle_reconciled_gateway_refunds_with_delta(&pool, p1_id, Some(order1_total), true)
+            .await
+            .expect("oob refund sync");
+    assert_eq!(oob_delta, order1_total - 700);
+
+    let order1_pay_status = sqlx::query_scalar::<_, String>(
+        "SELECT payment_status FROM order_sales_meta WHERE order_id = $1",
+    )
+    .bind(order1_id)
+    .fetch_one(&pool)
+    .await
+    .expect("order1 payment status");
+    assert_eq!(order1_pay_status, "refunded");
+
+    // Order 2: split payment with mixed Refunded + Captured payments -> net revenue in dashboard & sales summary
+    // subtracts both the fully Refunded split and the partial refund on the Captured split.
+    let (o2_status, o2_body) = common::request(
+        app.clone(),
+        Method::POST,
+        "/api/checkout",
+        None,
+        Some(json!({
+            "customer_name": "Split Revenue",
+            "customer_email": "split-revenue@example.com",
+            "items": [{ "product_id": 1, "quantity": 2 }]
+        })),
+    )
+    .await;
+    assert_eq!(o2_status, StatusCode::CREATED, "{o2_body}");
+    let order2_id = o2_body["id"].as_i64().expect("order2 id") as i32;
+    let order2_total = o2_body["total_cents"].as_i64().expect("order2 total") as i32;
+    let split_a = order2_total / 2;
+    let split_b = order2_total - split_a;
+
+    let (pa_status, pa_body) = common::request(
+        app.clone(),
+        Method::POST,
+        "/api/admin/payments",
+        Some(&token),
+        Some(json!({
+            "order_id": order2_id,
+            "idempotency_key": format!("split-a-{order2_id}"),
+            "amount_cents": split_a,
+            "method": "Card",
+            "status": "Captured",
+            "reference": "SPLIT-A",
+            "notes": ""
+        })),
+    )
+    .await;
+    assert_eq!(pa_status, StatusCode::CREATED, "{pa_body}");
+    let pa_id = pa_body["id"].as_i64().expect("pa id") as i32;
+
+    let (pb_status, pb_body) = common::request(
+        app.clone(),
+        Method::POST,
+        "/api/admin/payments",
+        Some(&token),
+        Some(json!({
+            "order_id": order2_id,
+            "idempotency_key": format!("split-b-{order2_id}"),
+            "amount_cents": split_b,
+            "method": "Cash",
+            "status": "Captured",
+            "reference": "SPLIT-B",
+            "notes": ""
+        })),
+    )
+    .await;
+    assert_eq!(pb_status, StatusCode::CREATED, "{pb_body}");
+    let pb_id = pb_body["id"].as_i64().expect("pb id") as i32;
+
+    // Fully refund split A (`Refunded`) and record partial refund of 150 cents on split B (`Captured`).
+    sqlx::query(
+        "UPDATE payments SET provider = 'hitpay', provider_payment_id = 'hp_split_a', currency = 'MYR' WHERE id = $1",
+    )
+    .bind(pa_id)
+    .execute(&pool)
+    .await
+    .expect("prepare split a gateway");
+    let prepa = db::prepare_gateway_refund(
+        &pool,
+        pa_id,
+        "hitpay",
+        Some(split_a),
+        "ref-split-a",
+        "reconcile-admin",
+    )
+    .await
+    .expect("prep split a");
+    db::complete_gateway_refund(
+        &pool,
+        prepa.refund_id,
+        "hp_ref_sa",
+        "hp_split_a",
+        split_a,
+        "MYR",
+    )
+    .await
+    .expect("complete split a");
+
+    sqlx::query(
+        "UPDATE payments SET provider = 'hitpay', provider_payment_id = 'hp_split_b', currency = 'MYR' WHERE id = $1",
+    )
+    .bind(pb_id)
+    .execute(&pool)
+    .await
+    .expect("prepare split b gateway");
+    let prepb = db::prepare_gateway_refund(
+        &pool,
+        pb_id,
+        "hitpay",
+        Some(150),
+        "ref-split-b",
+        "reconcile-admin",
+    )
+    .await
+    .expect("prep split b");
+    db::complete_gateway_refund(
+        &pool,
+        prepb.refund_id,
+        "hp_ref_sb",
+        "hp_split_b",
+        150,
+        "MYR",
+    )
+    .await
+    .expect("complete split b");
+
+    let expected_net_cents = i64::from(order2_total) - i64::from(split_a) - 150;
+
+    let (dash_status, dash_body) = common::request(
+        app.clone(),
+        Method::GET,
+        "/api/admin/dashboard",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(dash_status, StatusCode::OK, "{dash_body}");
+    assert_eq!(
+        dash_body["live_metrics"]["revenue_today_cents"].as_i64(),
+        Some(expected_net_cents)
+    );
+
+    let (sum_status, sum_body) = common::request(
+        app,
+        Method::GET,
+        "/api/admin/sales/summary",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(sum_status, StatusCode::OK, "{sum_body}");
+    assert_eq!(
+        sum_body["total_revenue_cents"].as_i64(),
+        Some(expected_net_cents)
     );
 }

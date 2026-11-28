@@ -10,6 +10,7 @@ The site currently operates in **showcase-first mode**:
 - `VITE_ENABLE_SHOP=false` and `VITE_ENABLE_ADMIN=false` hide all online shopping and admin dashboard entry points from the landing page, public pages, and `<noscript>` fallback, and return `404` on `/shop`, `/shop/products/*`, and `/admin`.
 - `frontend/public/robots.txt` disallows `/shop`, `/admin`, and `/forbidden`.
 - `deploy/ekowayhardware.Caddyfile` blocks `POST /api/checkout` with `503`.
+- Backend `ALLOW_LEGACY_UNPAID_CHECKOUT` defaults to `false`, failing legacy `/api/checkout` closed with `410 Gone` unless explicitly enabled.
 - Backend `PAYMENT_ACTIVATION_MODE` defaults to `disabled`.
 
 ---
@@ -41,8 +42,10 @@ The site currently operates in **showcase-first mode**:
 
 ## 3. Infrastructure & Operations Open Items
 
-- **PostgreSQL cluster upgrade (`19beta1` → target release)**:
-  - Same-major beta bumps change `CATALOG_VERSION_NO`; execute the dump/re-init/restore procedure via `.github/workflows/pg-upgrade.yml` and [operations-runbook.md](operations-runbook.md).
+- **PostgreSQL cluster upgrade (`19beta1` → PG 18 GA / target release)**:
+  - `postgres:19beta1` remains intentionally pinned in runtime/backup tooling for parity while PG 18 GA upgrade readiness is verified; same-major beta bumps change `CATALOG_VERSION_NO`, so execute the dump/re-init/restore procedure via `.github/workflows/pg-upgrade.yml` and [operations-runbook.md](operations-runbook.md).
+- **CI/CD deployment pipeline hardening**:
+  - Production `deploy.yml` chains after `Deploy staging`, and staging manual dispatches enforce `master` branch + passing CI checks before rollout.
 - **External monitoring & backup alerting**:
   - Point an external uptime watcher at `https://ekowayhardware.com/api/health`.
   - Configure `BACKUP_NOTIFY_HOOK` in `/opt/online-shopping/backup.env` so backup failures send an external alert in addition to the local failure marker and `CRITICAL` journal entry.

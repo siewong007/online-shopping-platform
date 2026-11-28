@@ -15,7 +15,8 @@ import {
   ApiError,
   getCustomerAuthToken,
   getSupportAuthToken,
-  setSupportAuthToken
+  setSupportAuthToken,
+  subscribeSupportUnauthorized
 } from "../../../shared/api/http";
 import {
   closeSupportConversation,
@@ -270,7 +271,10 @@ export function SupportChatWidget({
   const [prevCustomerEmail, setPrevCustomerEmail] = useState(customerEmail);
   if (prevCustomerEmail !== customerEmail) {
     setPrevCustomerEmail(customerEmail);
-    if (!guestEmail && customerEmail) {
+    if (!customerEmail) {
+      setGuestEmail("");
+      setGuestName("");
+    } else if (!guestEmail) {
       setGuestEmail(customerEmail);
     }
   }
@@ -278,14 +282,24 @@ export function SupportChatWidget({
   const [prevCustomerAuthVersion, setPrevCustomerAuthVersion] = useState(customerAuthVersion);
   if (prevCustomerAuthVersion !== customerAuthVersion) {
     setPrevCustomerAuthVersion(customerAuthVersion);
-    if (!getSupportAuthToken() && conversation?.customer_account_id != null) {
+    if (!getSupportAuthToken()) {
       setConversation(null);
       setMessages([]);
       setHasUnread(false);
       setError("");
       setLoadState("ready");
+      if (!customerEmail) {
+        setGuestName("");
+        setGuestEmail("");
+      }
     }
   }
+
+  useEffect(() => {
+    return subscribeSupportUnauthorized(() => {
+      recoverFromExpiredSession();
+    });
+  }, [recoverFromExpiredSession]);
 
   if (isSuppressed && isOpen) {
     setIsOpen(false);

@@ -176,13 +176,14 @@ pub async fn membership(
         .iter()
         .filter(|tier| match current_rank {
             Some(rank) => tier.rank > rank,
-            None => tier.min_lifetime_purchase_cents > profile.lifetime_purchase_cents,
+            None => i64::from(tier.min_lifetime_purchase_cents) > profile.lifetime_purchase_cents,
         })
         .min_by_key(|tier| tier.rank)
         .map(|tier| NextMembershipTier {
             name: tier.name.clone(),
             min_lifetime_purchase_cents: tier.min_lifetime_purchase_cents,
-            remaining_cents: (tier.min_lifetime_purchase_cents - profile.lifetime_purchase_cents)
+            remaining_cents: (i64::from(tier.min_lifetime_purchase_cents)
+                - profile.lifetime_purchase_cents)
                 .max(0),
         });
 
@@ -218,7 +219,7 @@ pub async fn transactions(
     let limit = limit
         .unwrap_or(DEFAULT_TRANSACTIONS_LIMIT)
         .clamp(1, MAX_TRANSACTIONS_LIMIT);
-    let offset = offset.unwrap_or(0).max(0);
+    let offset = offset.unwrap_or(0).clamp(0, 10_000);
 
     repository::fetch_customer_transactions(pool, identity.customer_account_id, limit, offset)
         .await

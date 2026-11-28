@@ -277,6 +277,23 @@ pub async fn start_checkout(
     })
 }
 
+fn extract_provider_refunded(request: &HitPayPaymentRequest) -> (Option<i32>, bool) {
+    let mut provider_refunded_total: i64 = 0;
+    let mut has_refunded_amount = false;
+    for payment in &request.payments {
+        if let Some(refunded_val) = payment.refunded_amount.as_ref()
+            && let Ok(cents) = money_to_cents(refunded_val)
+        {
+            provider_refunded_total += i64::from(cents.max(0));
+            has_refunded_amount = true;
+        }
+    }
+    let provider_refunded_cents =
+        has_refunded_amount.then(|| i32::try_from(provider_refunded_total).unwrap_or(i32::MAX));
+    let provider_reports_refunded = request.status.trim().eq_ignore_ascii_case("refunded");
+    (provider_refunded_cents, provider_reports_refunded)
+}
+
 pub async fn process_webhook(
     pool: &PgPool,
     config: &HitPayConfig,
@@ -300,7 +317,7 @@ pub async fn process_webhook(
         normalized.provider_payment_id,
         payload_sha256
     );
-    db::apply_verified_gateway_payment_event(
+    let mut outcome = db::apply_verified_gateway_payment_event(
         pool,
         &db::VerifiedGatewayPaymentEvent {
             provider: PROVIDER,
@@ -315,7 +332,36 @@ pub async fn process_webhook(
             payload_sha256: &payload_sha256,
         },
     )
-    .await
+    .await?;
+
+    if outcome.event == db::GatewayEventOutcome::Applied {
+        let (provider_refunded_cents, provider_reports_refunded) =
+            extract_provider_refunded(&request);
+        let top_status = request.status.trim().to_ascii_lowercase();
+        if (provider_refunded_cents.is_some_and(|cents| cents > 0)
+            || provider_reports_refunded
+            || matches!(top_status.as_str(), "refunded" | "partially_refunded"))
+            && let Some((payment_id, order_id)) = db::fetch_gateway_payment_id_by_request(
+                pool,
+                PROVIDER,
+                &normalized.provider_request_id,
+            )
+            .await?
+        {
+            let newly_refunded = db::settle_reconciled_gateway_refunds_with_delta(
+                pool,
+                payment_id,
+                provider_refunded_cents,
+                provider_reports_refunded,
+            )
+            .await?;
+            if newly_refunded > 0 {
+                outcome.newly_refunded = Some((order_id, newly_refunded));
+            }
+        }
+    }
+
+    Ok(outcome)
 }
 
 async fn reconcile_payment(
@@ -376,19 +422,7 @@ async fn reconcile_payment(
         },
     )
     .await?;
-    let mut provider_refunded_total: i64 = 0;
-    let mut has_refunded_amount = false;
-    for payment in &request.payments {
-        if let Some(refunded_val) = payment.refunded_amount.as_ref()
-            && let Ok(cents) = money_to_cents(refunded_val)
-        {
-            provider_refunded_total += i64::from(cents.max(0));
-            has_refunded_amount = true;
-        }
-    }
-    let provider_refunded_cents =
-        has_refunded_amount.then(|| i32::try_from(provider_refunded_total).unwrap_or(i32::MAX));
-    let provider_reports_refunded = request.status.trim().eq_ignore_ascii_case("refunded");
+    let (provider_refunded_cents, provider_reports_refunded) = extract_provider_refunded(&request);
     db::settle_reconciled_gateway_refunds(
         pool,
         payment_id,
@@ -397,14 +431,18 @@ async fn reconcile_payment(
     )
     .await?;
     let after = db::fetch_gateway_payment(pool, payment_id).await?;
-    let changed = outcome.newly_captured_order_id.is_some()
-        || before.amount_refunded_cents != after.amount_refunded_cents
+    let newly_captured = outcome.newly_captured_order_id.is_some();
+    let newly_refunded_cents = (after.amount_refunded_cents - before.amount_refunded_cents).max(0);
+    let changed = newly_captured
+        || newly_refunded_cents > 0
         || (before.status != after.status && after.status != "Captured");
     Ok(GatewayReconciliationResult {
         payment_id,
         provider: PROVIDER.to_string(),
         changed,
         status: after.status,
+        newly_captured,
+        newly_refunded_cents,
     })
 }
 

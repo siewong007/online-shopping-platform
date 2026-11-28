@@ -81,7 +81,7 @@ pub async fn admin_create_order(
         None,
         "admin",
         false,
-        false,
+        true,
     )
     .await
     .map_err(error::map_admin_error)?;
@@ -185,10 +185,10 @@ pub async fn checkout(
     }
 
     // The shopper UI uses the gateway-backed checkout route. Keep this compatibility route
-    // available for local development and integration tests, but never let a public production
-    // deployment reserve stock without collecting payment. `APP_ENV` is resolved once at
-    // startup instead of per request.
-    if state.app_is_production {
+    // available only for local development and integration tests when explicitly opted in via
+    // `ALLOW_LEGACY_UNPAID_CHECKOUT=true`, and never let a production deployment reserve stock
+    // without collecting payment. `APP_ENV` and opt-in flags are resolved once at startup.
+    if !state.allow_legacy_unpaid_checkout || state.app_is_production {
         return Err((
             StatusCode::GONE,
             "This checkout route is unavailable. Please use the secure checkout.".to_string(),
@@ -207,10 +207,10 @@ pub async fn checkout(
         customer_account_email.as_deref(),
         "web",
         true,
-        false,
+        true,
     )
     .await
-    .map_err(error::map_admin_error)?;
+    .map_err(error::map_public_mutation_error)?;
     state
         .emailer
         .enqueue_order_confirmation(&state.pool, &order)
@@ -225,5 +225,5 @@ pub async fn quote(
     service::quote(&state.pool, &input)
         .await
         .map(Json)
-        .map_err(error::map_admin_error)
+        .map_err(error::map_public_mutation_error)
 }

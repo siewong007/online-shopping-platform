@@ -22,12 +22,15 @@ const SITEVERIFY_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct TurnstileConfig {
     secret: Option<String>,
     siteverify_url: String,
+    expected_hostname: Option<String>,
     client: reqwest::Client,
 }
 
 #[derive(Deserialize)]
 struct SiteverifyResponse {
     success: bool,
+    #[serde(default)]
+    hostname: Option<String>,
 }
 
 impl TurnstileConfig {
@@ -35,11 +38,27 @@ impl TurnstileConfig {
         Self::resolve(None, None)
     }
 
+    pub fn from_environment_with_production(app_is_production: bool) -> Self {
+        let secret = std::env::var("TURNSTILE_SECRET_KEY").ok();
+        let override_url = std::env::var("TURNSTILE_SITEVERIFY_URL").ok();
+        let effective_url = if app_is_production {
+            if override_url
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty())
+            {
+                tracing::warn!(
+                    "ignoring TURNSTILE_SITEVERIFY_URL override in production; using Cloudflare siteverify endpoint"
+                );
+            }
+            None
+        } else {
+            override_url.as_deref()
+        };
+        Self::resolve(secret.as_deref(), effective_url)
+    }
+
     pub fn from_environment() -> Self {
-        Self::resolve(
-            std::env::var("TURNSTILE_SECRET_KEY").ok().as_deref(),
-            std::env::var("TURNSTILE_SITEVERIFY_URL").ok().as_deref(),
-        )
+        Self::from_environment_with_production(false)
     }
 
     /// Pure resolution kept away from `std::env` so tests never mutate the process
@@ -62,8 +81,16 @@ impl TurnstileConfig {
         Self {
             secret,
             siteverify_url,
+            expected_hostname: None,
             client,
         }
+    }
+
+    pub fn with_expected_hostname(mut self, hostname: Option<String>) -> Self {
+        self.expected_hostname = hostname
+            .map(|h| h.trim().to_ascii_lowercase())
+            .filter(|h| !h.is_empty());
+        self
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -81,10 +108,29 @@ impl TurnstileConfig {
                 ("remoteip", remote_ip),
             ])
             .send()
-            .await?
-            .json::<SiteverifyResponse>()
             .await?;
-        Ok(response.success)
+        if !response.status().is_success() {
+            anyhow::bail!("turnstile siteverify returned HTTP {}", response.status());
+        }
+        let body = response.json::<SiteverifyResponse>().await?;
+        if !body.success {
+            return Ok(false);
+        }
+        if let Some(expected_host) = &self.expected_hostname {
+            let matches_host = body
+                .hostname
+                .as_deref()
+                .is_some_and(|actual| actual.trim().eq_ignore_ascii_case(expected_host));
+            if !matches_host {
+                tracing::warn!(
+                    expected_hostname = %expected_host,
+                    actual_hostname = ?body.hostname,
+                    "turnstile hostname mismatch"
+                );
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -115,7 +161,12 @@ pub async fn verify(
         );
     };
 
-    let remote_ip = client_ip::client_ip(&headers, peer, state.trust_proxy);
+    let remote_ip = client_ip::client_ip_with_options(
+        &headers,
+        peer,
+        state.trust_proxy,
+        state.trust_cloudflare_header,
+    );
     match state.turnstile.verify_token(token, &remote_ip).await {
         Ok(true) => next.run(request).await,
         Ok(false) => reject(
@@ -165,5 +216,19 @@ mod tests {
     fn resolve_honours_url_override() {
         let config = TurnstileConfig::resolve(Some("s"), Some("http://127.0.0.1:9/v"));
         assert_eq!(config.siteverify_url, "http://127.0.0.1:9/v");
+    }
+
+    #[test]
+    fn production_ignores_siteverify_url_override() {
+        unsafe {
+            std::env::set_var("TURNSTILE_SECRET_KEY", "prod-secret");
+            std::env::set_var("TURNSTILE_SITEVERIFY_URL", "http://127.0.0.1:9/evil");
+        }
+        let config = TurnstileConfig::from_environment_with_production(true);
+        assert_eq!(config.siteverify_url, DEFAULT_SITEVERIFY_URL);
+        unsafe {
+            std::env::remove_var("TURNSTILE_SECRET_KEY");
+            std::env::remove_var("TURNSTILE_SITEVERIFY_URL");
+        }
     }
 }

@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { orderTotalCents } from "../../../app/adminHelpers";
+import { downloadBlob } from "../../../app/utils";
+import { escapeCsvCell } from "../../../shared/csv";
 import { currencyFromCents, formatOrderDate, formatRelativeTime } from "../../../shared/formatters";
 import { useNotifications } from "../../../shared/notifications";
 import type { ActivityItem, AdminDashboardPayload } from "../types";
@@ -68,10 +70,6 @@ function formatOrderChannel(channel?: string): string {
   if (normalized === "pos") return "POS";
   if (normalized === "web" || !normalized) return "Web";
   return `${normalized.charAt(0).toUpperCase()}${normalized.slice(1)}`;
-}
-
-function escapeCsvCell(value: string): string {
-  return `"${value.replaceAll('"', '""')}"`;
 }
 
 const savedViews: { label: string; value: SavedView }[] = [
@@ -831,12 +829,7 @@ export function OperationsConsole({
                     )
                   ];
                   const blob = new Blob([rows.join("\n")], { type: "text/csv;charset=utf-8" });
-                  const url = URL.createObjectURL(blob);
-                  const anchor = document.createElement("a");
-                  anchor.href = url;
-                  anchor.download = `ekoway-selected-orders-${chosen.length}.csv`;
-                  anchor.click();
-                  URL.revokeObjectURL(url);
+                  downloadBlob(blob, `ekoway-selected-orders-${chosen.length}.csv`);
                 }}
                 type="button"
               >
@@ -1161,7 +1154,9 @@ export function OperationsConsole({
                     <strong>{detailItem.order.customer_name}</strong>
                     <span>{detailItem.order.customer_email}</span>
                   </div>
-                  <a href={`mailto:${detailItem.order.customer_email}`}>Contact customer</a>
+                  <a href={`mailto:${encodeURIComponent(detailItem.order.customer_email)}`}>
+                    Contact customer
+                  </a>
                 </div>
               </section>
               <section>

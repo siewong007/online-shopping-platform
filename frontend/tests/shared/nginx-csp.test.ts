@@ -18,4 +18,17 @@ describe("production nginx security and CSP headers", () => {
   test("prevents caching of the Vite entry document", () => {
     expect(nginxConf).toContain("no-cache, no-store, must-revalidate");
   });
+
+  test("hardens server headers, blocks /api/ bypass, sandboxes SVGs, and preserves headers on static blocks", () => {
+    expect(nginxConf).toContain("server_tokens off;");
+    expect(nginxConf).toMatch(/connect-src 'self' https:\/\/challenges\.cloudflare\.com/);
+    expect(nginxConf).not.toContain("X-XSS-Protection");
+    expect(nginxConf).toMatch(/location \^~ \/api\/\s*\{\s*return 404;\s*\}/);
+    expect(nginxConf).toMatch(/location ~\* \\\.svg\$\s*\{[\s\S]*default-src 'none'[\s\S]*sandbox/);
+    expect(nginxConf).toMatch(
+      /location \^~ \/assets\/\s*\{[\s\S]*X-Content-Type-Options[\s\S]*Permissions-Policy/
+    );
+    expect(nginxConf).toMatch(/location = \/index\.html\s*\{[\s\S]*Content-Security-Policy/);
+    expect(nginxConf).toMatch(/location \/health\s*\{[\s\S]*default_type text\/plain;/);
+  });
 });

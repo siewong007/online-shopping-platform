@@ -1,14 +1,18 @@
+use std::{sync::Arc, time::Duration};
+
 use axum::{
-    Router,
-    extract::{DefaultBodyLimit, Request},
+    Json, Router,
+    extract::{DefaultBodyLimit, Request, State},
     http::{
-        HeaderName, HeaderValue, Method,
+        HeaderName, HeaderValue, Method, StatusCode,
         header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE},
     },
     middleware::{self, Next},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
+use serde_json::json;
+use tokio::sync::Semaphore;
 use tower_http::{compression::CompressionLayer, cors::CorsLayer, trace::TraceLayer};
 
 use crate::{
@@ -39,6 +43,11 @@ pub fn build_router(state: AppState, frontend_origin: HeaderValue) -> Router {
 
     let turnstile_layer = middleware::from_fn_with_state(state.clone(), turnstile::verify);
     let rate_limit_layer = middleware::from_fn_with_state(state.clone(), rate_limit::limit);
+    let catalog_import_guard =
+        middleware::from_fn_with_state(state.clone(), require_catalog_import_permission);
+    let product_image_import_guard =
+        middleware::from_fn_with_state(state.clone(), require_product_image_import_permission);
+    let concurrency_semaphore = Arc::new(Semaphore::new(128));
 
     // Unauthenticated surfaces a bot can hammer cheaply sit behind the fixed-window per-IP
     // limiter. Provider webhooks and `/api/health` stay outside it.
@@ -128,15 +137,15 @@ pub fn build_router(state: AppState, frontend_origin: HeaderValue) -> Router {
         .route("/api/health", get(health::controller::health))
         .route(
             "/api/customer-portal/me/membership",
-            get(customer_portal::controller::membership),
+            get(customer_portal::controller::membership).route_layer(rate_limit_layer.clone()),
         )
         .route(
             "/api/customer-portal/me/benefits",
-            get(customer_portal::controller::benefits),
+            get(customer_portal::controller::benefits).route_layer(rate_limit_layer.clone()),
         )
         .route(
             "/api/customer-portal/me/transactions",
-            get(customer_portal::controller::transactions),
+            get(customer_portal::controller::transactions).route_layer(rate_limit_layer.clone()),
         )
         .route(
             "/api/admin/login",
@@ -344,8 +353,10 @@ pub fn build_router(state: AppState, frontend_origin: HeaderValue) -> Router {
         .route(
             "/api/admin/catalogue/import",
             // The full AutoCount export is ~1 MB of CSV, over Axum's 2 MB default once the
-            // catalogue grows; give this one route its own ceiling.
+            // catalogue grows; give this one route its own ceiling, gated by auth+RBAC before
+            // the body is buffered.
             post(catalog::controller::import_catalogue)
+                .route_layer(catalog_import_guard)
                 .layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
         )
         .route(
@@ -363,6 +374,7 @@ pub fn build_router(state: AppState, frontend_origin: HeaderValue) -> Router {
         .route(
             "/api/admin/catalogue/images/import",
             post(catalog::controller::import_product_image_manifest)
+                .route_layer(product_image_import_guard)
                 .layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
         )
         .route(
@@ -376,14 +388,100 @@ pub fn build_router(state: AppState, frontend_origin: HeaderValue) -> Router {
         .with_state(state)
         .layer(CompressionLayer::new())
         .layer(middleware::from_fn(security_headers))
+        .layer(middleware::from_fn(request_timeout))
+        .layer(middleware::from_fn(move |request, next| {
+            concurrency_limit(Arc::clone(&concurrency_semaphore), request, next)
+        }))
         .layer(TraceLayer::new_for_http())
         .layer(cors)
+}
+
+async fn authenticate_catalog_import(
+    state: &AppState,
+    token: &str,
+    require_create: bool,
+) -> Result<(), crate::error::HttpError> {
+    let identity = auth::service::authenticate_token(&state.pool, token).await?;
+    if require_create {
+        permissions::service::ensure_permission(
+            &state.pool,
+            &identity,
+            permissions::model::ADMIN_CATALOG_PAGE,
+            permissions::model::PermissionAction::Create,
+            "catalog",
+        )
+        .await?;
+    }
+    permissions::service::ensure_permission(
+        &state.pool,
+        &identity,
+        permissions::model::ADMIN_CATALOG_PAGE,
+        permissions::model::PermissionAction::Update,
+        "catalog",
+    )
+    .await
+}
+
+async fn require_catalog_import_permission(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let token = match auth::service::bearer_token_from_headers(request.headers()) {
+        Ok(token) => token.to_string(),
+        Err(err) => return err.into_response(),
+    };
+    match authenticate_catalog_import(&state, &token, true).await {
+        Ok(()) => next.run(request).await,
+        Err(err) => err.into_response(),
+    }
+}
+
+async fn require_product_image_import_permission(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let token = match auth::service::bearer_token_from_headers(request.headers()) {
+        Ok(token) => token.to_string(),
+        Err(err) => return err.into_response(),
+    };
+    match authenticate_catalog_import(&state, &token, false).await {
+        Ok(()) => next.run(request).await,
+        Err(err) => err.into_response(),
+    }
+}
+
+async fn concurrency_limit(semaphore: Arc<Semaphore>, request: Request, next: Next) -> Response {
+    let Ok(_permit) = semaphore.try_acquire_owned() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "Service temporarily busy. Please retry shortly." })),
+        )
+            .into_response();
+    };
+    next.run(request).await
+}
+
+async fn request_timeout(request: Request, next: Next) -> Response {
+    match tokio::time::timeout(Duration::from_secs(30), next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => (
+            StatusCode::GATEWAY_TIMEOUT,
+            Json(json!({ "error": "Request timed out." })),
+        )
+            .into_response(),
+    }
 }
 
 async fn security_headers(request: Request, next: Next) -> Response {
     let is_sitemap = request.uri().path() == "/api/storefront/sitemap.xml";
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
+    headers.insert(
+        HeaderName::from_static("content-security-policy"),
+        HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
+    );
     headers.insert(
         HeaderName::from_static("x-content-type-options"),
         HeaderValue::from_static("nosniff"),

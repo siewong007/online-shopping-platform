@@ -189,34 +189,9 @@ pub async fn lookup_customer_portal(
     .fetch_all(pool)
     .await?;
 
-    let expose_profile = order_rows.first().is_some_and(
-        |(_, _, total_cents, _, _, payment_status, stock_released)| {
-            payment_status == "paid" && !stock_released && *total_cents > 0
-        },
-    );
-
-    let profile = if expose_profile {
-        sqlx::query_as::<_, CustomerLookupProfile>(
-            r#"
-            SELECT
-                customer_name,
-                customer_email,
-                membership_tier,
-                points_balance,
-                lifetime_purchase_cents,
-                total_orders,
-                last_purchase_at::text AS last_purchase_at
-            FROM customer_portal_profiles
-            WHERE lower(customer_email) = lower($1)
-              AND customer_account_id IS NULL
-            "#,
-        )
-        .bind(email)
-        .fetch_optional(pool)
-        .await?
-    } else {
-        None
-    };
+    // Never return a loyalty/spend profile on unauthenticated guest lookup: even a paid order ID
+    // placed by a third party using a victim's email must not disclose historical account totals.
+    let profile: Option<CustomerLookupProfile> = None;
 
     let order_ids = order_rows.iter().map(|(id, ..)| *id).collect::<Vec<_>>();
     let item_rows = if order_ids.is_empty() {
@@ -301,7 +276,7 @@ pub async fn create_customer_portal_profile(
 
     let exists = sqlx::query_scalar::<_, bool>(
         r#"
-        SELECT EXISTS(SELECT 1 FROM customer_portal_profiles WHERE customer_email = $1)
+        SELECT EXISTS(SELECT 1 FROM customer_portal_profiles WHERE lower(customer_email) = lower($1))
         "#,
     )
     .bind(&customer_email)
@@ -371,7 +346,7 @@ pub async fn update_customer_portal_profile(
         SELECT EXISTS(
             SELECT 1
             FROM customer_portal_profiles
-            WHERE customer_email = $1 AND id <> $2
+            WHERE lower(customer_email) = lower($1) AND id <> $2
         )
         "#,
     )
@@ -453,8 +428,8 @@ fn validate_customer_portal_input(
     customer_name: &str,
     customer_email: &str,
     membership_tier: &str,
-    points_balance: i32,
-    lifetime_purchase_cents: i32,
+    points_balance: i64,
+    lifetime_purchase_cents: i64,
     total_orders: i32,
 ) -> Result<()> {
     if customer_name.is_empty() || customer_email.is_empty() || membership_tier.is_empty() {

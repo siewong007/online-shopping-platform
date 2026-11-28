@@ -342,9 +342,26 @@ async fn legacy_checkout_route_is_gated_in_disabled_and_controlled_modes(pool: P
         assert_eq!(after.stock, before.stock, "{mode:?} must not hold stock");
     }
 
-    // `public` mode keeps the historical local-development behavior so long as APP_ENV is not
-    // set to production.
-    let app = app_in_mode(pool.clone(), PaymentActivationMode::Public);
+    // Even in `public` mode, legacy `/api/checkout` now fails closed (`410 Gone`) unless
+    // explicitly opted in via `ALLOW_LEGACY_UNPAID_CHECKOUT=true`.
+    let fail_closed_app = app_in_mode(pool.clone(), PaymentActivationMode::Public);
+    let (closed_status, closed_body) = common::request(
+        fail_closed_app,
+        Method::POST,
+        "/api/checkout",
+        None,
+        Some(checkout_body(product_id)),
+    )
+    .await;
+    assert_eq!(closed_status, StatusCode::GONE, "{closed_body}");
+
+    // Explicitly opted-in local/test `public` mode keeps the historical local-development behavior
+    // so long as APP_ENV is not set to production.
+    let app = routes::build_router(
+        AppState::with_payment_activation_mode(pool.clone(), PaymentActivationMode::Public)
+            .with_allow_legacy_unpaid_checkout(true),
+        HeaderValue::from_static("http://localhost:5173"),
+    );
     let (status, body) = common::request(
         app,
         Method::POST,

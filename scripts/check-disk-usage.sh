@@ -47,11 +47,21 @@ emit() { printf '[online-shopping-disk-usage] %s\n' "$*"; }
 
 if [[ -z "$DISK_HOOK" && -r "$DISK_APP_DIR/backup.env" ]]; then
   # The strict parser is a release component installed next to this script.
-  # shellcheck disable=SC1090,SC1091
-  if ( source "$(dirname "${BASH_SOURCE[0]}")/backup-env-parser.sh" 2>/dev/null \
-    || source "$DISK_APP_DIR/backup-env-parser.sh" 2>/dev/null \
-    || source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)/deploy/backup-env-parser.sh" 2>/dev/null ) \
-    && command -v parse_backup_env >/dev/null 2>&1; then
+  _disk_parser=""
+  for _candidate in \
+    "$(dirname "${BASH_SOURCE[0]}")/backup-env-parser.sh" \
+    "$DISK_APP_DIR/backup-env-parser.sh" \
+    "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)/deploy/backup-env-parser.sh"; do
+    if [[ -r "$_candidate" ]]; then
+      _disk_parser="$_candidate"
+      break
+    fi
+  done
+  if [[ -n "$_disk_parser" ]]; then
+    # shellcheck disable=SC1090
+    source "$_disk_parser"
+  fi
+  if command -v parse_backup_env >/dev/null 2>&1; then
     BACKUP_NOTIFY_HOOK=""
     if parse_backup_env "$DISK_APP_DIR/backup.env" enforce_perms; then
       DISK_HOOK="${BACKUP_NOTIFY_HOOK:-}"

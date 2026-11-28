@@ -72,6 +72,10 @@ case "\${1:-}" in
       exit 3
     fi
     # Mock successful pg_dump / psql output
+    if [[ "\$*" == *"FROM pg_stat_activity"* ]]; then
+      printf '%s\n' "\${FAKE_ACTIVE_DB_SESSIONS:-0}"
+      exit 0
+    fi
     if [[ "\$*" == *"SELECT count(*) FROM app_schema_migrations"* ]]; then
       printf '15\n'
       exit 0
@@ -544,6 +548,23 @@ if grep -q "my_secret_restore_password_9988" "$FAKEBIN/docker-argv.log"; then
   echo "FAIL: restore password value leaked into docker argv!"; FAIL=$((FAIL+1))
 else
   PASS=$((PASS + 1)); echo "ok:   restore_password_value_never_in_argv"
+fi
+
+# 36. Missing flag value -> fail closed with exit 2 (argv arity guard)
+run "missing_container_value_exits_2" "missing value after --container must exit 2" 2 "--container requires a value" \
+  --restore "$A" --database online_shopping --db-user shop_admin --container
+
+# 37. Production target with active DB sessions -> fail closed before snapshot or restore
+export FAKE_ACTIVE_DB_SESSIONS=2
+rm -f "$FAKEBIN/docker-argv.log"
+run "production_active_sessions_aborts" "production restore refuses active DB sessions" 1 "active_connections" \
+  --restore "$A" --container online-shopping-db --database online_shopping --db-user shop_admin \
+  --destroy-target --target-kind production --confirm-production "RESTORE online_shopping" --identity "$I"
+unset FAKE_ACTIVE_DB_SESSIONS
+if grep -q -- '--clean' "$FAKEBIN/docker-argv.log"; then
+  echo "FAIL: production_active_sessions_aborts — pg_restore started while sessions active"; FAIL=$((FAIL+1))
+else
+  PASS=$((PASS + 1)); echo "ok:   production_active_sessions_no_pg_restore"
 fi
 
 echo

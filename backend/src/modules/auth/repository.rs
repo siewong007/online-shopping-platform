@@ -78,6 +78,10 @@ pub async fn count_recent_admin_login_failures(
     crate::db::count_recent_admin_login_failures(pool, username, source_ip).await
 }
 
-pub async fn clear_admin_login_failures(pool: &PgPool, username: &str) -> Result<()> {
-    crate::db::clear_admin_login_failures(pool, username).await
+pub async fn clear_admin_login_failures(
+    pool: &PgPool,
+    username: &str,
+    source_ip: &str,
+) -> Result<()> {
+    crate::db::clear_admin_login_failures(pool, username, source_ip).await
 }

@@ -41,13 +41,43 @@ async fn main() -> anyhow::Result<()> {
     let mfa = online_shopping_api::modules::mfa::service::MfaConfig::from_environment()
         .context("MFA_ENCRYPTION_KEY is invalid")?;
     let trust_proxy = online_shopping_api::client_ip::trust_proxy_from_environment();
+    let trust_cloudflare_header =
+        online_shopping_api::client_ip::trust_cloudflare_header_from_environment();
     let rate_limiter = online_shopping_api::rate_limit::RateLimiter::from_environment();
-    let turnstile = online_shopping_api::turnstile::TurnstileConfig::from_environment();
-    // APP_ENV only ever gates the legacy checkout route; resolving it once keeps that gate
-    // from depending on per-request environment lookups.
+    // APP_ENV gates production-only runtime checks and disables dev-only compatibility paths.
     let app_is_production = env::var("APP_ENV")
-        .map(|value| value.eq_ignore_ascii_case("production"))
+        .map(|value| value.trim().eq_ignore_ascii_case("production"))
         .unwrap_or(false);
+    let allow_legacy_unpaid_checkout = env::var("ALLOW_LEGACY_UNPAID_CHECKOUT")
+        .map(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "true" | "1"))
+        .unwrap_or(false);
+    let hitpay_is_production = env::var("HITPAY_MODE")
+        .map(|value| value.trim().eq_ignore_ascii_case("production"))
+        .unwrap_or(false);
+    let senangpay_is_live = env::var("SENANGPAY_MODE")
+        .map(|value| value.trim().eq_ignore_ascii_case("live"))
+        .unwrap_or(false);
+    if allow_legacy_unpaid_checkout
+        && (app_is_production || hitpay_is_production || senangpay_is_live)
+    {
+        anyhow::bail!(
+            "ALLOW_LEGACY_UNPAID_CHECKOUT=true cannot be enabled alongside APP_ENV=production, HITPAY_MODE=production, or SENANGPAY_MODE=live"
+        );
+    }
+
+    let expected_turnstile_hostname = if app_is_production {
+        reqwest::Url::parse(&frontend_origin_raw)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_string))
+            .filter(|host| !matches!(host.as_str(), "localhost" | "127.0.0.1"))
+    } else {
+        None
+    };
+    let turnstile =
+        online_shopping_api::turnstile::TurnstileConfig::from_environment_with_production(
+            app_is_production,
+        )
+        .with_expected_hostname(expected_turnstile_hostname);
 
     let max_db_connections: u32 = env::var("DATABASE_MAX_CONNECTIONS")
         .ok()
@@ -68,8 +98,12 @@ async fn main() -> anyhow::Result<()> {
         .await
         .context("failed to ensure seed admin user")?;
 
-    spawn_abandoned_stock_sweep(pool.clone());
-    emailer.spawn_outbox_worker(pool.clone());
+    let _ = tokio::task::spawn_blocking(online_shopping_api::security::prewarm_dummy_password_hash)
+        .await;
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let sweep_handle = spawn_abandoned_stock_sweep(pool.clone(), shutdown_rx.clone());
+    let outbox_handle = emailer.spawn_outbox_worker(pool.clone(), shutdown_rx);
 
     tracing::info!(
         mode = payment_activation_mode.as_str(),
@@ -83,22 +117,30 @@ async fn main() -> anyhow::Result<()> {
         enabled = mfa.is_enabled(),
         "admin multi-factor authentication resolved"
     );
-    tracing::info!(trust_proxy, "proxy trust resolved");
+    tracing::info!(trust_proxy, trust_cloudflare_header, "proxy trust resolved");
     tracing::info!(
         requests_per_minute = rate_limiter.requests_per_minute,
         app_is_production,
+        allow_legacy_unpaid_checkout,
         "public route configuration resolved"
     );
     tracing::info!(
         enabled = turnstile.is_enabled(),
         "turnstile bot protection resolved"
     );
+    if app_is_production && !turnstile.is_enabled() {
+        tracing::warn!(
+            "APP_ENV=production is running without TURNSTILE_SECRET_KEY; public POST endpoints lack bot verification"
+        );
+    }
     let app = routes::build_router(
         AppState::with_payment_activation_mode(pool, payment_activation_mode)
             .with_emailer(emailer)
             .with_mfa(mfa)
             .with_trust_proxy(trust_proxy)
+            .with_trust_cloudflare_header(trust_cloudflare_header)
             .with_app_is_production(app_is_production)
+            .with_allow_legacy_unpaid_checkout(allow_legacy_unpaid_checkout)
             .with_rate_limiter(rate_limiter)
             .with_turnstile(turnstile)
             .with_frontend_origin(frontend_origin_raw),
@@ -130,30 +172,57 @@ async fn main() -> anyhow::Result<()> {
     .with_graceful_shutdown(shutdown_signal())
     .await?;
 
+    let _ = shutdown_tx.send(true);
+    if tokio::time::timeout(Duration::from_secs(10), sweep_handle)
+        .await
+        .is_err()
+    {
+        tracing::warn!("timed out waiting for abandoned-order stock sweep to stop");
+    }
+    if let Some(handle) = outbox_handle
+        && tokio::time::timeout(Duration::from_secs(10), handle)
+            .await
+            .is_err()
+    {
+        tracing::warn!("timed out waiting for email outbox worker to stop");
+    }
+
     Ok(())
 }
 
 /// Periodically returns stock held by abandoned, never-paid orders using the 60-minute seeded
 /// default. Setting `inventory.unpaid_release_minutes` to 0 keeps the ticker running but makes
 /// each release pass a no-op.
-fn spawn_abandoned_stock_sweep(pool: sqlx::PgPool) {
+fn spawn_abandoned_stock_sweep(
+    pool: sqlx::PgPool,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(300));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         loop {
-            ticker.tick().await;
-
-            match db::release_abandoned_order_stock(&pool).await {
-                Ok(0) => {}
-                Ok(released) => {
-                    tracing::info!("released held stock for {released} abandoned order(s)");
+            tokio::select! {
+                _ = ticker.tick() => {
+                    match db::release_abandoned_order_stock(&pool).await {
+                        Ok(0) => {}
+                        Ok(released) => {
+                            tracing::info!("released held stock for {released} abandoned order(s)");
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "abandoned-order stock sweep failed");
+                        }
+                    }
                 }
-                Err(error) => {
-                    tracing::warn!(%error, "abandoned-order stock sweep failed");
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() {
+                        tracing::info!("abandoned-order stock sweep stopping for shutdown");
+                        break;
+                    }
                 }
             }
         }
-    });
+    })
 }
 
 async fn shutdown_signal() {

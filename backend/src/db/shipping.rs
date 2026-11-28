@@ -26,6 +26,7 @@ pub(crate) fn normalize_shipping_address(
     let recipient_name = input.recipient_name.trim();
     let phone = input.phone.trim();
     let address_line1 = input.address_line1.trim();
+    let address_line2 = input.address_line2.trim();
     let city = input.city.trim();
     let state = input.state.trim();
     let postal_code = input.postal_code.trim();
@@ -40,6 +41,30 @@ pub(crate) fn normalize_shipping_address(
     {
         bail!("A recipient, phone number, and complete delivery address are required.");
     }
+    if [
+        recipient_name,
+        phone,
+        address_line1,
+        address_line2,
+        city,
+        state,
+        postal_code,
+    ]
+    .iter()
+    .any(|field| crate::security::contains_control_chars(field))
+    {
+        bail!("Delivery address fields must not contain control characters.");
+    }
+    if recipient_name.len() > 120
+        || phone.len() > 32
+        || address_line1.len() > 200
+        || address_line2.len() > 200
+        || city.len() > 100
+        || state.len() > 100
+        || postal_code.len() > 20
+    {
+        bail!("Delivery address fields exceed the maximum supported length.");
+    }
     if country_code != "MY" {
         bail!("Delivery is currently available only within Malaysia.");
     }
@@ -48,7 +73,7 @@ pub(crate) fn normalize_shipping_address(
         recipient_name: recipient_name.to_string(),
         phone: phone.to_string(),
         address_line1: address_line1.to_string(),
-        address_line2: input.address_line2.trim().to_string(),
+        address_line2: address_line2.to_string(),
         city: city.to_string(),
         state: state.to_string(),
         postal_code: postal_code.to_string(),
@@ -203,6 +228,14 @@ pub(crate) async fn insert_delivery_details(
 
     let updated = sqlx::query(
         r#"
+        WITH target AS (
+            SELECT id
+            FROM shipments
+            WHERE order_id = $1
+              AND status IN ('pending', 'canceled')
+            ORDER BY id DESC
+            LIMIT 1
+        )
         UPDATE shipments
         SET shipping_service_code = $2,
             shipping_service_name = $3,
@@ -210,8 +243,8 @@ pub(crate) async fn insert_delivery_details(
             shipping_cents = $5,
             status = 'pending',
             updated_at = now()
-        WHERE order_id = $1
-          AND status IN ('pending', 'canceled')
+        FROM target
+        WHERE shipments.id = target.id
         "#,
     )
     .bind(order_id)

@@ -71,12 +71,12 @@ async fn enrollment_then_login_requires_and_accepts_the_authenticator_code(pool:
     assert_eq!(plain_status, StatusCode::OK, "{plain_body}");
     let session_token = plain_body["token"].as_str().expect("token").to_string();
 
-    // Enrollment hands back an otpauth URL plus the base32 fallback...
+    // Enrollment requires current-password re-auth and hands back an otpauth URL plus base32 fallback...
     let (start_status, start_body) = post_json(
         app.clone(),
         "/api/admin/mfa/enrollment",
         Some(&session_token),
-        None,
+        Some(json!({ "current_password": "secret123" })),
     )
     .await;
     assert_eq!(start_status, StatusCode::OK, "{start_body}");
@@ -218,7 +218,7 @@ async fn five_wrong_codes_exhaust_the_login_challenge(pool: PgPool) {
         app.clone(),
         "/api/admin/mfa/enrollment",
         Some(session_token),
-        None,
+        Some(json!({ "current_password": "secret123" })),
     )
     .await;
     assert_eq!(start_status, StatusCode::OK, "{start_body}");
@@ -284,4 +284,38 @@ async fn five_wrong_codes_exhaust_the_login_challenge(pool: PgPool) {
     )
     .await;
     assert_eq!(fresh_status, StatusCode::OK, "{fresh_body}");
+}
+
+#[sqlx::test]
+async fn mfa_enrollment_rejects_missing_or_wrong_current_password(pool: PgPool) {
+    common::create_admin(&pool, "Super Admin", "reauth-mfa", "secret123").await;
+    let app = app_with_mfa(pool);
+
+    let (login_status, login_body) = login_password(&app, "reauth-mfa", "secret123").await;
+    assert_eq!(login_status, StatusCode::OK, "{login_body}");
+    let session_token = login_body["token"].as_str().expect("token").to_string();
+
+    // Missing JSON body / current_password fails validation (4xx) without issuing a secret.
+    let (missing_status, missing_body) = post_json(
+        app.clone(),
+        "/api/admin/mfa/enrollment",
+        Some(&session_token),
+        Some(json!({})),
+    )
+    .await;
+    assert!(
+        missing_status.is_client_error(),
+        "expected 4xx on missing current_password, got {missing_status}: {missing_body}"
+    );
+    assert!(missing_body["secret_base32"].is_null(), "{missing_body}");
+
+    // Wrong current_password is rejected with 401 Unauthorized.
+    let (wrong_status, wrong_body) = post_json(
+        app,
+        "/api/admin/mfa/enrollment",
+        Some(&session_token),
+        Some(json!({ "current_password": "wrong-password" })),
+    )
+    .await;
+    assert_eq!(wrong_status, StatusCode::UNAUTHORIZED, "{wrong_body}");
 }

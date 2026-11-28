@@ -282,9 +282,25 @@ _configure_caddy_locked() {
     return 1
   fi
   HASH=$(tr -d '\r\n' < "$hash_file")
-  sed -i "s|__STAGING_BASIC_AUTH_HASH__|${HASH}|g" "$site_tmp"
+  local site_content prefix suffix
+  site_content=$(<"$site_tmp")
+  if [[ "$site_content" != *"__STAGING_BASIC_AUTH_HASH__"* ]]; then
+    log "ERROR: placeholder __STAGING_BASIC_AUTH_HASH__ missing in $site_tmp" >&2
+    rm -f "$site_tmp" "$main_backup" "$site_backup"
+    return 1
+  fi
+  prefix="${site_content%%__STAGING_BASIC_AUTH_HASH__*}"
+  suffix="${site_content#*__STAGING_BASIC_AUTH_HASH__}"
+  while [[ "$suffix" == *"__STAGING_BASIC_AUTH_HASH__"* ]]; do
+    suffix="${suffix%%__STAGING_BASIC_AUTH_HASH__*}${HASH}${suffix#*__STAGING_BASIC_AUTH_HASH__}"
+  done
+  printf '%s%s%s\n' "$prefix" "$HASH" "$suffix" > "$site_tmp"
 
-  install -m 0644 "$site_tmp" "$CADDY_SITE_FILE"
+  if getent group caddy >/dev/null 2>&1; then
+    install -m 0640 -g caddy "$site_tmp" "$CADDY_SITE_FILE"
+  else
+    install -m 0644 "$site_tmp" "$CADDY_SITE_FILE"
+  fi
   if ! grep -Fqx "import $CADDY_SITE_FILE" "$CADDY_FILE"; then
     printf '\n# online-shopping STAGING (managed by /opt/online-shopping-staging/deploy.sh)\nimport %s\n' \
       "$CADDY_SITE_FILE" >> "$CADDY_FILE"

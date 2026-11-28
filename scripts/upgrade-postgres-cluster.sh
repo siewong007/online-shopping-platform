@@ -137,13 +137,17 @@ AUTOMATIC ROLLBACK FAILED. Manual recovery, as root on this host:
     "$VOLUME"
   docker run --rm -v "$VOLUME:/var/lib/postgresql" -v "$APP_DIR:/src:ro" \\
     "$SNAPSHOT_IMAGE" tar xzf "/src/$(basename "${SNAPSHOT:-UNKNOWN}")" -C /var/lib/postgresql
+  set -a
+  source "$APP_DIR/secrets.env"
+  export IMAGE_TAG="\$(cat "$APP_DIR/current-tag")"
+  set +a
   docker compose --project-name "$PROJECT_NAME" --project-directory "$APP_DIR" --file "$COMPOSE_FILE" up -d
 Then watch: docker inspect -f '{{.State.Health.Status}}' "$CONTAINER"
 RESCUE
 }
 
 rc=0
-trap 'rc=$?; (( rc == 0 )) || [[ "$STAGE" == "preflight" || "$STAGE" == "dump" ]] || rollback; exit $rc' EXIT
+trap 'rc=$?; (( rc == 0 )) || [[ "$STAGE" == "preflight" ]] || rollback; exit $rc' EXIT
 
 # ---------------------------------------------------------------- preflight --
 
@@ -164,6 +168,8 @@ docker compose --project-name "$PROJECT_NAME" --project-directory "$APP_DIR" --f
 [[ -d "$APP_DIR/backups" ]] || die "layout unexpected: $APP_DIR/backups missing"
 exec 9>"$APP_DIR/deploy.lock"
 flock -n 9 || die "a deploy appears to be in progress ($APP_DIR/deploy.lock)"
+exec 8>"$APP_DIR/backup.lock"
+flock -n 8 || die "a backup appears to be in progress ($APP_DIR/backup.lock)"
 docker inspect "$CONTAINER" >/dev/null 2>&1 || die "container $CONTAINER not found or not created"
 
 VOLUME="$(docker inspect "$CONTAINER" --format \
@@ -200,9 +206,17 @@ if [[ "$CONFIRMED" != "--yes" ]]; then
   [[ "$reply" == "upgrade" ]] || die "aborted by operator"
 fi
 
+log "pre-pulling target postgres image and snapshot helper before stopping services..."
+docker pull -q "postgres:$TARGET_TAG" >/dev/null
+docker pull -q "$SNAPSHOT_IMAGE" >/dev/null
+
 # ---------------------------------------------------------------------- dump --
 
 STAGE="dump"
+log "stopping application containers before taking final consistent dump..."
+docker stop online-shopping-frontend >/dev/null
+docker stop online-shopping-backend >/dev/null
+
 mkdir -p "$WORK_DIR"
 chmod 0700 "$WORK_DIR"
 log "taking a consistent dump of $DATABASE..."
@@ -219,14 +233,10 @@ log "dump verified ($DUMP_BYTES bytes): $WORK_DIR/db.dump"
 # --------------------------------------------------- stop stack and snapshot --
 
 STAGE="snapshot"
-log "stopping application containers..."
-docker stop online-shopping-frontend >/dev/null
-docker stop online-shopping-backend >/dev/null
 log "stopping postgres..."
 docker stop "$CONTAINER" >/dev/null
 
 log "snapshotting the data volume (this can take a moment)..."
-docker pull -q "$SNAPSHOT_IMAGE" >/dev/null
 docker run --rm -v "$VOLUME:/var/lib/postgresql:ro" -v "$APP_DIR:/dst" \
   "$SNAPSHOT_IMAGE" tar czf "/dst/$(basename "$SNAPSHOT")" -C /var/lib/postgresql .
 chmod 0600 "$SNAPSHOT"
@@ -272,9 +282,26 @@ curl -fsS http://127.0.0.1:8082/health >/dev/null || die "frontend health endpoi
 
 STAGE="done"
 trap - EXIT
+DUMP_ARTIFACT="$WORK_DIR/db.dump"
+if command -v age >/dev/null 2>&1 && [[ -r "$APP_DIR/backup.env" ]] \
+  && { source "$(dirname "${BASH_SOURCE[0]}")/backup-env-parser.sh" 2>/dev/null \
+    || source "$APP_DIR/backup-env-parser.sh" 2>/dev/null; } \
+  && command -v parse_backup_env >/dev/null 2>&1 \
+  && parse_backup_env "$APP_DIR/backup.env" enforce_perms \
+  && [[ -n "${BACKUP_AGE_RECIPIENT:-}" ]]; then
+  if age --encrypt --recipient "$BACKUP_AGE_RECIPIENT" --output "$WORK_DIR/db.dump.age" "$WORK_DIR/db.dump"; then
+    chmod 0600 "$WORK_DIR/db.dump.age"
+    rm -f -- "$WORK_DIR/db.dump"
+    DUMP_ARTIFACT="$WORK_DIR/db.dump.age"
+    log "encrypted resting upgrade dump: $DUMP_ARTIFACT"
+  else
+    log "WARNING: failed to encrypt resting upgrade dump; plaintext dump remains at $WORK_DIR/db.dump"
+  fi
+fi
+
 log "SUCCESS: running on postgres:$TARGET_TAG with restored data"
 log "keep until the soak window ends:"
-log "  dump:            $WORK_DIR/db.dump"
+log "  dump:            $DUMP_ARTIFACT"
 log "  volume snapshot: $SNAPSHOT"
 log "  compose backup:  $COMPOSE_BAK"
 log "NEXT STEPS:"

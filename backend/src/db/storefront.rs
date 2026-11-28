@@ -30,7 +30,8 @@ fn push_product_filters<'a>(
         .map(str::trim)
         .filter(|text| !text.is_empty())
     {
-        let escaped = text
+        let bounded: String = text.chars().take(200).collect();
+        let escaped = bounded
             .replace('\\', "\\\\")
             .replace('%', "\\%")
             .replace('_', "\\_");
@@ -131,7 +132,7 @@ pub async fn fetch_storefront(pool: &PgPool, query: &StorefrontQuery) -> Result<
         .limit
         .unwrap_or(DEFAULT_PAGE_SIZE)
         .clamp(1, MAX_PAGE_SIZE);
-    let offset = query.offset.unwrap_or(0).max(0);
+    let offset = query.offset.unwrap_or(0).clamp(0, 10_000);
     let category_filtered = has_category_filter(query);
 
     let total_products_fut = async {

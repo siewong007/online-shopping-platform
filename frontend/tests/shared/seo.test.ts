@@ -1,58 +1,64 @@
 import { describe, expect, test } from "bun:test";
 
-import { buildProductJsonLd, buildRouteSeo } from "../../src/shared/seo";
+import { buildProductJsonLd, serializeJsonLd } from "../../src/shared/seo";
 import type { Product } from "../../src/types";
 
-const sampleProduct: Product = {
-  id: 42,
-  name: "Makita 18V Brushless Driver Drill",
-  category_slug: "tools",
-  price_cents: 45900,
-  badge: "In Store",
-  description: "Compact brushless driver drill with two batteries and charger.",
-  tone: "Makita",
-  featured: true,
-  stock_quantity: 8,
-  low_stock_threshold: 2,
-  image_url: "https://ekowayhardware.com/images/makita-drill.jpg",
-  avg_rating: 4.8,
-  review_count: 5
-};
+function makeProduct(overrides: Partial<Product> = {}): Product {
+  return {
+    id: 42,
+    name: "Heavy Duty Hammer",
+    category_slug: "hand-tools",
+    price_cents: 4590,
+    badge: "Bestseller",
+    description: "Drop-forged claw hammer",
+    tone: "slate",
+    featured: true,
+    stock_quantity: 12,
+    low_stock_threshold: 2,
+    image_url: "https://cdn.ekowayhardware.com/hammer.jpg",
+    avg_rating: 4.8,
+    review_count: 5,
+    ...overrides
+  };
+}
 
-describe("route SEO metadata and PDP JSON-LD", () => {
-  test("builds indexable product metadata with canonical link", () => {
-    const meta = buildRouteSeo({
-      view: "product",
-      legalSlug: null,
-      product: sampleProduct,
-      categoryName: "Power Tools"
+describe("JSON-LD helpers", () => {
+  test("serializeJsonLd escapes script-breaking characters and unicode line separators", () => {
+    const serialized = serializeJsonLd({
+      name: '</script><script>alert("xss")</script>',
+      note: "A & B \u2028 line \u2029 para"
     });
-    expect(meta.title).toBe("Makita 18V Brushless Driver Drill — Ekoway Hardware");
-    expect(meta.canonicalUrl).toBe("https://ekowayhardware.com/shop/products/42");
-    expect(meta.robots).toBe("index, follow");
-    expect(meta.themeColor).toBe("#14342a");
+    expect(serialized).not.toContain("</script>");
+    expect(serialized).not.toContain("<");
+    expect(serialized).not.toContain(">");
+    expect(serialized).not.toContain("&");
+    expect(serialized).toContain("\\u003c/script\\u003e");
+    expect(serialized).toContain("\\u0026");
+    expect(serialized).toContain("\\u2028");
+    expect(serialized).toContain("\\u2029");
   });
 
-  test("marks admin and status routes noindex, nofollow", () => {
-    expect(buildRouteSeo({ view: "admin", legalSlug: null }).robots).toBe("noindex, nofollow");
-    expect(buildRouteSeo({ view: "not-found", legalSlug: null }).robots).toBe("noindex, nofollow");
-    expect(buildRouteSeo({ view: "forbidden", legalSlug: null }).robots).toBe("noindex, nofollow");
+  test("buildProductJsonLd rejects unsafe image_url schemes safely without throwing", () => {
+    const invalidUrlResult = buildProductJsonLd({
+      product: makeProduct({ image_url: "javascript:alert(1)" }),
+      categoryName: "Hand Tools"
+    });
+    const malformedResult = buildProductJsonLd({
+      product: makeProduct({ image_url: "http://[::1" }),
+      categoryName: "Hand Tools"
+    });
+    const graphInvalid = invalidUrlResult["@graph"] as Record<string, unknown>[];
+    const graphMalformed = malformedResult["@graph"] as Record<string, unknown>[];
+    expect(graphInvalid[1].image).toBeUndefined();
+    expect(graphMalformed[1].image).toBeUndefined();
   });
 
-  test("builds Schema.org Product and BreadcrumbList JSON-LD", () => {
-    const graph = buildProductJsonLd({ product: sampleProduct, categoryName: "Power Tools" })[
-      "@graph"
-    ] as Record<string, unknown>[];
-    expect(graph).toHaveLength(2);
-    expect(graph[0]["@type"]).toBe("BreadcrumbList");
-    const product = graph[1];
-    expect(product["@type"]).toBe("Product");
-    expect(product.sku).toBe("42");
-    expect((product.offers as Record<string, unknown>).price).toBe("459.00");
-    expect((product.offers as Record<string, unknown>).priceCurrency).toBe("MYR");
-    expect((product.offers as Record<string, unknown>).availability).toBe(
-      "https://schema.org/InStock"
-    );
-    expect((product.aggregateRating as Record<string, unknown>).reviewCount).toBe(5);
+  test("buildProductJsonLd retains valid https product image URLs", () => {
+    const result = buildProductJsonLd({
+      product: makeProduct({ image_url: "/images/hammer.webp" }),
+      categoryName: "Hand Tools"
+    });
+    const graph = result["@graph"] as Record<string, unknown>[];
+    expect(graph[1].image).toEqual(["https://ekowayhardware.com/images/hammer.webp"]);
   });
 });

@@ -53,40 +53,61 @@ pub(crate) fn validate_first_party_product_image_path(image_url: &str) -> Result
 }
 
 pub(crate) fn validate_product_image_url(image_url: &str) -> Result<()> {
+    const MAX_DATA_IMAGE_BYTES: usize = 700_000;
+    const MAX_EXTERNAL_URL_LEN: usize = 2048;
+
     if image_url.is_empty() {
         return Ok(());
     }
     if image_url
         .bytes()
         .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
+        || image_url.contains(['"', '\'', '<', '>'])
     {
-        bail!("Product image URL must not contain whitespace or control characters.");
+        bail!("Product image URL must not contain whitespace, quotes, or control characters.");
     }
     let lower = image_url.to_ascii_lowercase();
-    let supported_local_image = [
+    let data_prefix = [
         "data:image/png;base64,",
         "data:image/jpeg;base64,",
         "data:image/jpg;base64,",
         "data:image/webp;base64,",
         "data:image/gif;base64,",
     ]
-    .iter()
-    .any(|prefix| lower.starts_with(prefix));
+    .into_iter()
+    .find(|prefix| lower.starts_with(prefix));
+
+    if let Some(prefix) = data_prefix {
+        use base64::Engine as _;
+        if image_url.len() > MAX_DATA_IMAGE_BYTES {
+            bail!("Uploaded product image exceeds the maximum supported size.");
+        }
+        let encoded = &image_url[prefix.len()..];
+        if encoded.is_empty()
+            || base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .is_err()
+        {
+            bail!("Uploaded product image must be valid base64 image data.");
+        }
+        return Ok(());
+    }
 
     if lower.starts_with("/product-images/") {
         return validate_first_party_product_image_path(image_url);
     }
 
-    let valid_http = lower
-        .strip_prefix("https://")
-        .or_else(|| lower.strip_prefix("http://"))
-        .is_some_and(|after_scheme| {
-            let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
-            !authority.is_empty()
-        });
-
-    if !valid_http && !supported_local_image {
-        bail!("Product image must be an uploaded PNG, JPEG, WebP, GIF, or a valid http/https URL.");
+    if image_url.len() > MAX_EXTERNAL_URL_LEN {
+        bail!("Product image URL is too long.");
+    }
+    let parsed = reqwest::Url::parse(image_url)
+        .map_err(|_| anyhow!("Product image must be a valid https URL or uploaded image."))?;
+    if parsed.scheme() != "https"
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        bail!("Product image must be an uploaded PNG, JPEG, WebP, GIF, or a valid https URL.");
     }
 
     Ok(())

@@ -19,7 +19,7 @@ pub async fn admin_audit_events(
     permissions::service::ensure_permission(
         &state.pool,
         &identity,
-        permissions::model::ADMIN_OVERVIEW_PAGE,
+        permissions::model::ADMIN_PERMISSIONS_PAGE,
         permissions::model::PermissionAction::Read,
         "audit event",
     )

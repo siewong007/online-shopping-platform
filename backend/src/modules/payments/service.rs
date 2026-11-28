@@ -40,14 +40,19 @@ pub async fn reconcile_gateway_payment(
     )
     .await;
     // A reconciliation can be the first confirmation that a payment was actually captured
-    // (for example after webhook outages), so it owes the shopper the same receipt email.
-    if result.changed
-        && result.status == "Captured"
-        && let Some(emailer) = emailer
-    {
-        emailer
-            .enqueue_payment_captured(pool, payment.order_id)
-            .await;
+    // (for example after webhook outages), so it owes the shopper the same receipt email;
+    // partial-refund reconciliations must never send a misleading capture receipt.
+    if let Some(emailer) = emailer {
+        if result.newly_captured {
+            emailer
+                .enqueue_payment_captured(pool, payment.order_id)
+                .await;
+        }
+        if result.newly_refunded_cents > 0 {
+            emailer
+                .enqueue_refund_notice(pool, payment.order_id, result.newly_refunded_cents)
+                .await;
+        }
     }
     Ok(result)
 }

@@ -56,8 +56,12 @@ export function requestMfaStatus(): Promise<{ enabled: boolean }> {
   return requestJson<{ enabled: boolean }>("/api/admin/mfa/status");
 }
 
-export function startMfaEnrollment(): Promise<AdminMfaEnrollmentStart> {
-  return requestJson<AdminMfaEnrollmentStart>("/api/admin/mfa/enrollment", { method: "POST" });
+export function startMfaEnrollment(currentPassword: string): Promise<AdminMfaEnrollmentStart> {
+  return requestJson<AdminMfaEnrollmentStart>("/api/admin/mfa/enrollment", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ current_password: currentPassword })
+  });
 }
 
 export function confirmMfaEnrollment(code: string): Promise<AdminMfaRecoveryCodes> {

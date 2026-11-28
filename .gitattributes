@@ -8,6 +8,8 @@
 # sha256sum --check on Windows checkouts).
 *.service text eol=lf
 *.timer text eol=lf
+*.Caddyfile text eol=lf
+*.sql text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
 *.txt text eol=lf

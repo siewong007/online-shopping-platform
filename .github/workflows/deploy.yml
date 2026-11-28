@@ -16,9 +16,9 @@ name: Deploy production
 
 on:
   # Intentionally no workflow_dispatch: production revisions must enter through
-  # a successful push-triggered CI run, never through an untested manual path.
+  # a passing CI -> Deploy staging chain on master, never through an untested manual path.
   workflow_run:
-    workflows: [CI]
+    workflows: [Deploy staging]
     types: [completed]
     branches: [master]
 
@@ -41,7 +41,7 @@ jobs:
     name: Select latest approved master commit
     if: >-
       github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.event == 'workflow_run' &&
       github.event.workflow_run.head_branch == 'master' &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
@@ -55,11 +55,13 @@ jobs:
         shell: bash
         env:
           CANDIDATE_SHA: ${{ github.event.workflow_run.head_sha }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
           latest_sha=$(git ls-remote --exit-code \
-            "https://github.com/$GITHUB_REPOSITORY.git" refs/heads/master | awk '{print $1}')
+            "https://x-access-token:${GITHUB_TOKEN}@github.com/$GITHUB_REPOSITORY.git" \
+            refs/heads/master | awk '{print $1}')
           printf 'sha=%s\n' "$CANDIDATE_SHA" >> "$GITHUB_OUTPUT"
           if [[ "$CANDIDATE_SHA" == "$latest_sha" ]]; then
             printf 'deploy=true\n' >> "$GITHUB_OUTPUT"
@@ -80,7 +82,7 @@ jobs:
 
     steps:
       - name: Check out the tested commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.DEPLOY_SHA }}
           persist-credentials: false
@@ -96,7 +98,7 @@ jobs:
       # --load keeps the results in the docker daemon image store for the docker save/inspect
       # steps below; --pull is kept so base images are always re-resolved.
       - name: Set up BuildKit builder
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Build linux/amd64 application images
         shell: bash
@@ -105,8 +107,8 @@ jobs:
           docker buildx build \
             --platform linux/amd64 \
             --pull \
-            --cache-from type=gha \
-            --cache-to type=gha,mode=max \
+            --cache-from type=gha,scope=prod-backend \
+            --cache-to type=gha,scope=prod-backend,mode=max \
             --load \
             --label "org.opencontainers.image.revision=$DEPLOY_SHA" \
             --tag "online-shopping-backend:$DEPLOY_SHA" \
@@ -115,8 +117,8 @@ jobs:
           docker buildx build \
             --platform linux/amd64 \
             --pull \
-            --cache-from type=gha \
-            --cache-to type=gha,mode=max \
+            --cache-from type=gha,scope=prod-frontend \
+            --cache-to type=gha,scope=prod-frontend,mode=max \
             --load \
             --build-arg VITE_API_URL= \
             --build-arg VITE_ENABLE_SHOP=false \
@@ -222,9 +224,9 @@ jobs:
             echo "Low disk space detected (required >= ${required_bytes} bytes); pruning stale VPS artifacts..."
             df -h / /tmp /opt || true
 
-            find /tmp -maxdepth 1 -type f \( -name 'online-shopping-*.tar.gz' -o -name 'online-shopping-*.tar.gz.part' -o -name 'online-shopping-staging-*.tar.gz' -o -name 'online-shopping-staging-*.tar.gz.part' \) -mmin +60 -delete 2>/dev/null || true
+            find /tmp -maxdepth 1 -type f \( -name 'online-shopping-[0-9a-f]*.tar.gz' -o -name 'online-shopping-[0-9a-f]*.tar.gz.part' \) -mmin +60 -delete 2>/dev/null || true
 
-            for app_dir in /opt/online-shopping /opt/online-shopping-staging; do
+            for app_dir in /opt/online-shopping; do
               [ -d "$app_dir/releases" ] || continue
               find "$app_dir/releases" -maxdepth 1 -mindepth 1 -type d -name '*.incoming' -mmin +60 -exec rm -rf -- {} + 2>/dev/null || true
               current_tag=""
@@ -245,7 +247,6 @@ jobs:
 
             docker builder prune -af || true
             docker image prune -f || true
-            docker image prune -af --filter "until=24h" || true
             journalctl --vacuum-size=200M || true
             apt-get clean || true
 
@@ -284,13 +285,16 @@ jobs:
 
       - name: Deploy and wait for health checks
         shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           # The images can take a long time to build. Recheck after upload and
           # immediately before touching production so a CI run that became
           # stale after the gate cannot deploy an older master revision.
           latest_sha=$(git ls-remote --exit-code \
-            "https://github.com/$GITHUB_REPOSITORY.git" refs/heads/master | awk '{print $1}')
+            "https://x-access-token:${GITHUB_TOKEN}@github.com/$GITHUB_REPOSITORY.git" \
+            refs/heads/master | awk '{print $1}')
           [[ "$latest_sha" =~ ^[0-9a-f]{40}$ ]]
           if [[ "$DEPLOY_SHA" != "$latest_sha" ]]; then
             echo "Refusing stale deployment $DEPLOY_SHA; master is now $latest_sha." >&2

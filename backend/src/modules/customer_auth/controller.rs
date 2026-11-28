@@ -1,10 +1,12 @@
+use std::net::SocketAddr;
+
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{ConnectInfo, Path, State},
     http::{HeaderMap, StatusCode},
 };
 
-use crate::{app_state::AppState, error};
+use crate::{app_state::AppState, client_ip, error};
 
 use super::{
     dto::{
@@ -28,12 +30,24 @@ pub async fn register(
 
 pub async fn login(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(input): Json<CustomerLoginInput>,
 ) -> Result<Json<CustomerAuthPayload>, error::HttpError> {
-    service::login(&state.pool, &input, user_agent(&headers).as_deref())
-        .await
-        .map(Json)
+    let source_ip = client_ip::rate_limit_ip_with_options(
+        &headers,
+        peer,
+        state.trust_proxy,
+        state.trust_cloudflare_header,
+    );
+    service::login(
+        &state.pool,
+        &input,
+        user_agent(&headers).as_deref(),
+        &source_ip,
+    )
+    .await
+    .map(Json)
 }
 
 pub async fn logout(

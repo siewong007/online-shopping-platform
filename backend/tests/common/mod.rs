@@ -22,11 +22,12 @@ use tower::ServiceExt;
 
 pub fn app(pool: PgPool) -> Router {
     // General integration tests exercise normal app behavior including the legacy checkout route,
-    // which only runs in `public` mode. Mode-specific behavior is tested explicitly via
-    // `with_payment_activation_mode` in the payment activation suites.
+    // which only runs in `public` mode when explicitly opted in. Mode-specific behavior is tested
+    // explicitly via `with_payment_activation_mode` in the payment activation suites.
     routes::build_router(
         AppState::with_payment_activation_mode(pool, PaymentActivationMode::Public)
-            .with_trust_proxy(true),
+            .with_trust_proxy(true)
+            .with_allow_legacy_unpaid_checkout(true),
         HeaderValue::from_static("http://localhost:5173"),
     )
 }
@@ -36,6 +37,7 @@ pub fn app_with_mfa(pool: PgPool) -> Router {
     routes::build_router(
         AppState::with_payment_activation_mode(pool, PaymentActivationMode::Public)
             .with_trust_proxy(true)
+            .with_allow_legacy_unpaid_checkout(true)
             .with_mfa(MfaConfig::from_raw_key(TEST_MFA_KEY)),
         HeaderValue::from_static("http://localhost:5173"),
     )
@@ -46,6 +48,7 @@ pub fn app_with_turnstile(pool: PgPool, siteverify_url: &str) -> Router {
     routes::build_router(
         AppState::with_payment_activation_mode(pool, PaymentActivationMode::Public)
             .with_trust_proxy(true)
+            .with_allow_legacy_unpaid_checkout(true)
             .with_turnstile(TurnstileConfig::resolve(
                 Some("test-secret"),
                 Some(siteverify_url),

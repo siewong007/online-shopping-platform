@@ -59,14 +59,28 @@ describe("admin tab URL state and password reset token extraction", () => {
     expect(buildAdminTabSearch("invoices", "")).toBe("?tab=invoices");
   });
 
-  test("extracts reset_token once while preserving remaining query params", () => {
+  test("extracts reset_token once from hash fragment or legacy query while preserving remaining params", () => {
+    expect(consumePasswordResetToken("?category=paint", "#reset_token=frag999&keep=1")).toEqual({
+      token: "frag999",
+      search: "category=paint",
+      hash: "keep=1"
+    });
+    expect(
+      consumePasswordResetToken("?reset_token=query123&category=paint", "#reset_token=fragwins")
+    ).toEqual({
+      token: "fragwins",
+      search: "category=paint",
+      hash: ""
+    });
     expect(consumePasswordResetToken("?reset_token=abc123&category=paint")).toEqual({
       token: "abc123",
-      search: "category=paint"
+      search: "category=paint",
+      hash: ""
     });
     expect(consumePasswordResetToken("?category=paint")).toEqual({
       token: null,
-      search: "category=paint"
+      search: "category=paint",
+      hash: ""
     });
   });
 });

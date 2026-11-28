@@ -30,13 +30,32 @@ pub fn normalize_ip_for_rate_limit(ip: IpAddr) -> IpAddr {
     }
 }
 
-/// Best-effort client address. When the deployment trusts its reverse proxy, only the rightmost
-/// comma-delimited entry of the last `X-Forwarded-For` header is inspected (never skipping past
-/// non-ASCII bytes or trailing empty segments into earlier attacker-controlled entries).
-pub fn parse_client_ip(headers: &HeaderMap, peer: SocketAddr, trust_proxy: bool) -> IpAddr {
+/// Best-effort client address. When the deployment trusts its reverse proxy, optionally honors
+/// `CF-Connecting-IP` (only when `TRUST_CLOUDFLARE_HEADER=true` alongside `TRUST_PROXY=true`) and
+/// otherwise inspects only the rightmost comma-delimited entry of the last `X-Forwarded-For`
+/// header (never skipping past non-ASCII bytes or trailing empty segments into earlier
+/// attacker-controlled entries).
+pub fn parse_client_ip_with_options(
+    headers: &HeaderMap,
+    peer: SocketAddr,
+    trust_proxy: bool,
+    trust_cloudflare_header: bool,
+) -> IpAddr {
     let fallback = canonical_ip(peer.ip());
     if !trust_proxy {
         return fallback;
+    }
+
+    if trust_cloudflare_header
+        && let Some(cf_ip) = headers
+            .get("cf-connecting-ip")
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .and_then(|entry| entry.parse::<IpAddr>().ok())
+            .map(canonical_ip)
+    {
+        return cf_ip;
     }
 
     let Some(last_header) = headers.get_all("x-forwarded-for").iter().next_back() else {
@@ -55,18 +74,56 @@ pub fn parse_client_ip(headers: &HeaderMap, peer: SocketAddr, trust_proxy: bool)
         .unwrap_or(fallback)
 }
 
+pub fn parse_client_ip(headers: &HeaderMap, peer: SocketAddr, trust_proxy: bool) -> IpAddr {
+    parse_client_ip_with_options(headers, peer, trust_proxy, false)
+}
+
+pub fn client_ip_with_options(
+    headers: &HeaderMap,
+    peer: SocketAddr,
+    trust_proxy: bool,
+    trust_cloudflare_header: bool,
+) -> String {
+    parse_client_ip_with_options(headers, peer, trust_proxy, trust_cloudflare_header).to_string()
+}
+
+pub fn rate_limit_ip_with_options(
+    headers: &HeaderMap,
+    peer: SocketAddr,
+    trust_proxy: bool,
+    trust_cloudflare_header: bool,
+) -> String {
+    normalize_ip_for_rate_limit(parse_client_ip_with_options(
+        headers,
+        peer,
+        trust_proxy,
+        trust_cloudflare_header,
+    ))
+    .to_string()
+}
+
 pub fn client_ip(headers: &HeaderMap, peer: SocketAddr, trust_proxy: bool) -> String {
-    parse_client_ip(headers, peer, trust_proxy).to_string()
+    client_ip_with_options(headers, peer, trust_proxy, false)
 }
 
 pub fn rate_limit_ip(headers: &HeaderMap, peer: SocketAddr, trust_proxy: bool) -> String {
-    normalize_ip_for_rate_limit(parse_client_ip(headers, peer, trust_proxy)).to_string()
+    rate_limit_ip_with_options(headers, peer, trust_proxy, false)
 }
 
 /// Resolved once at startup (fail-closed): only `TRUST_PROXY=true|1` trusts `X-Forwarded-For`.
 /// An unset or false value uses the socket peer IP directly.
 pub fn trust_proxy_from_environment() -> bool {
     match std::env::var("TRUST_PROXY") {
+        Ok(value) => matches!(value.trim().to_ascii_lowercase().as_str(), "true" | "1"),
+        Err(_) => false,
+    }
+}
+
+/// Resolved once at startup (fail-closed): only `TRUST_CLOUDFLARE_HEADER=true|1` honors
+/// `CF-Connecting-IP` (only effective when `TRUST_PROXY=true`). Enable only when the edge
+/// rejects non-Cloudflare origin traffic.
+pub fn trust_cloudflare_header_from_environment() -> bool {
+    match std::env::var("TRUST_CLOUDFLARE_HEADER") {
         Ok(value) => matches!(value.trim().to_ascii_lowercase().as_str(), "true" | "1"),
         Err(_) => false,
     }

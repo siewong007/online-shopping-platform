@@ -379,12 +379,59 @@ pub async fn update_sales_details(
 
     let discount_cents = i32::try_from(offer_discount_cents + i64::from(input.discount_cents))
         .map_err(|_| anyhow::anyhow!("Discount exceeds the supported maximum."))?;
+    let existing_meta = sqlx::query_as::<_, (i32, String)>(
+        r#"
+        SELECT total_cents, payment_status
+        FROM order_sales_meta
+        WHERE order_id = $1
+        FOR UPDATE
+        "#,
+    )
+    .bind(order_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
     let (tax_cents, merchandise_total_cents) =
         compute_tax_and_total(subtotal_cents, discount_cents, tax_rate_bps)?;
     let total_cents = merchandise_total_cents
         .checked_add(shipping_cents)
         .ok_or_else(|| anyhow::anyhow!("Order total exceeds the supported maximum."))?;
-    let next_payment_status = if total_cents == 0 { Some("paid") } else { None };
+    let transitioned_zero_to_positive =
+        existing_meta
+            .as_ref()
+            .is_some_and(|(prev_total, prev_pay)| {
+                *prev_total == 0 && prev_pay == "paid" && total_cents > 0
+            });
+    let next_payment_status = if total_cents == 0 {
+        Some("paid")
+    } else if transitioned_zero_to_positive {
+        let collected = sqlx::query_scalar::<_, i64>(
+            r#"
+            SELECT COALESCE((
+                SELECT SUM(GREATEST(amount_cents - amount_refunded_cents, 0))
+                FROM payments
+                WHERE order_id = $1 AND status IN ('Captured', 'Refunded')
+            ), 0) + COALESCE((
+                SELECT SUM(ip.amount_cents)::bigint
+                FROM invoice_payments ip
+                JOIN invoices i ON i.id = ip.invoice_id
+                WHERE i.order_id = $1 AND i.voided_at IS NULL AND ip.payment_id IS NULL
+            ), 0)
+            "#,
+        )
+        .bind(order_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if collected >= i64::from(total_cents) {
+            Some("paid")
+        } else if collected > 0 {
+            Some("partial")
+        } else {
+            Some("unpaid")
+        }
+    } else {
+        None
+    };
 
     sqlx::query(
         r#"
@@ -417,6 +464,8 @@ pub async fn update_sales_details(
 
     if total_cents == 0 {
         crate::db::orders::award_order_loyalty_if_needed(&mut tx, order_id).await?;
+    } else if matches!(next_payment_status, Some("unpaid")) {
+        crate::db::orders::reverse_order_loyalty_on_full_refund(&mut tx, order_id).await?;
     }
 
     tx.commit().await?;
@@ -631,7 +680,7 @@ pub async fn fetch_sales_summary(pool: &PgPool) -> Result<SalesSummaryPayload> {
             WITH captured_refunds AS (
                 SELECT order_id, SUM(amount_refunded_cents)::bigint AS refunded_cents
                 FROM payments
-                WHERE status = 'Captured'
+                WHERE status IN ('Captured', 'Refunded')
                 GROUP BY order_id
             )
             SELECT

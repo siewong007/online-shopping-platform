@@ -235,7 +235,9 @@ async fn customer_token_cannot_access_admin_routes(pool: PgPool) {
 #[sqlx::test]
 async fn checkout_while_signed_in_links_account_and_awards_points(pool: PgPool) {
     common::publish_seed_products(&pool).await;
-    let app = common::app(pool);
+    common::create_admin(&pool, "Super Admin", "points-pay-admin", "secret123").await;
+    let app = common::app(pool.clone());
+    let admin_token = common::login(app.clone(), "points-pay-admin", "secret123").await;
 
     let (register_status, register_body) = common::request(
         app.clone(),
@@ -265,6 +267,43 @@ async fn checkout_while_signed_in_links_account_and_awards_points(pool: PgPool) 
     )
     .await;
     assert_eq!(checkout_status, StatusCode::CREATED, "{checkout_body}");
+    let order_id = checkout_body["id"].as_i64().expect("order id");
+    let total_cents = checkout_body["total_cents"].as_i64().expect("total cents");
+
+    // Loyalty points are deferred until payment settles.
+    let (before_me_status, before_me_body) = common::request(
+        app.clone(),
+        Method::GET,
+        "/api/account/me",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(before_me_status, StatusCode::OK, "{before_me_body}");
+    assert_eq!(before_me_body["orders"].as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        before_me_body["profile"]["points_balance"].as_i64(),
+        None,
+        "points should remain un-awarded before settlement: {before_me_body}"
+    );
+
+    let (pay_status, pay_body) = common::request(
+        app.clone(),
+        Method::POST,
+        "/api/admin/payments",
+        Some(&admin_token),
+        Some(json!({
+            "order_id": order_id,
+            "idempotency_key": format!("points-pay-{order_id}"),
+            "amount_cents": total_cents,
+            "method": "Cash",
+            "status": "Captured",
+            "reference": "PTS-1",
+            "notes": ""
+        })),
+    )
+    .await;
+    assert_eq!(pay_status, StatusCode::CREATED, "{pay_body}");
 
     let (me_status, me_body) =
         common::request(app, Method::GET, "/api/account/me", Some(&token), None).await;
@@ -273,7 +312,8 @@ async fn checkout_while_signed_in_links_account_and_awards_points(pool: PgPool) 
     assert!(
         me_body["profile"]["points_balance"]
             .as_i64()
-            .is_some_and(|points| points > 0)
+            .is_some_and(|points| points > 0),
+        "expected awarded loyalty points after capture: {me_body}"
     );
 }
 
@@ -386,14 +426,19 @@ async fn customer_password_reset_updates_password_revokes_prior_sessions_and_rej
     assert_eq!(known_status, StatusCode::ACCEPTED, "{known_body}");
     assert_eq!(known_body["accepted"], true);
 
-    let stored_hash = sqlx::query_scalar::<_, String>(
-        "SELECT token_hash FROM customer_password_reset_tokens WHERE customer_account_id = $1",
+    // When transactional emailer is disabled in tests/dev without SMTP, no password reset
+    // token rows are minted in the database.
+    let token_count = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM customer_password_reset_tokens WHERE customer_account_id = $1",
     )
     .bind(account_id)
     .fetch_one(&pool)
     .await
-    .expect("reset token row should be created");
-    assert!(!stored_hash.is_empty());
+    .expect("count reset tokens");
+    assert_eq!(
+        token_count, 0,
+        "password-reset/request must not mint tokens when emailer is disabled"
+    );
 
     // Issue a known raw token to test full /confirm flow end-to-end.
     let raw_token = "test-reset-token-1234567890";
@@ -465,4 +510,92 @@ async fn customer_password_reset_updates_password_revokes_prior_sessions_and_rej
     )
     .await;
     assert_eq!(login_status, StatusCode::OK);
+}
+
+#[sqlx::test]
+async fn legacy_checkout_fails_closed_by_default_and_mismatched_email_does_not_link(pool: PgPool) {
+    common::publish_seed_products(&pool).await;
+
+    // 1. Default AppState (without opt-in allow_legacy_unpaid_checkout, even outside production)
+    //    must fail closed on POST /api/checkout with 410 GONE.
+    let fail_closed_app = online_shopping_api::routes::build_router(
+        online_shopping_api::app_state::AppState::with_payment_activation_mode(
+            pool.clone(),
+            online_shopping_api::modules::payments::activation::PaymentActivationMode::Public,
+        )
+        .with_trust_proxy(true),
+        axum::http::HeaderValue::from_static("http://localhost:5173"),
+    );
+    let (gone_status, gone_body) = common::request(
+        fail_closed_app,
+        Method::POST,
+        "/api/checkout",
+        None,
+        Some(json!({
+            "customer_name": "Disabled Legacy",
+            "customer_email": "disabled-legacy@example.com",
+            "items": [{ "product_id": 1, "quantity": 1 }]
+        })),
+    )
+    .await;
+    assert_eq!(gone_status, StatusCode::GONE, "{gone_body}");
+
+    // 2. Signed-in checkout with a mismatched customer_email must NOT link customer_account_id.
+    let app = common::app(pool.clone());
+    let (reg_status, reg_body) = common::request(
+        app.clone(),
+        Method::POST,
+        "/api/account/register",
+        None,
+        Some(json!({
+            "email": "account-owner@example.com",
+            "password": "hunter2pass",
+            "display_name": "Account Owner"
+        })),
+    )
+    .await;
+    assert_eq!(reg_status, StatusCode::CREATED, "{reg_body}");
+    let token = reg_body["token"].as_str().expect("token").to_string();
+
+    let (checkout_status, checkout_body) = common::request(
+        app.clone(),
+        Method::POST,
+        "/api/checkout",
+        Some(&token),
+        Some(json!({
+            "customer_name": "Gift Recipient",
+            "customer_email": "gift-recipient@example.com",
+            "items": [{ "product_id": 1, "quantity": 1 }]
+        })),
+    )
+    .await;
+    assert_eq!(checkout_status, StatusCode::CREATED, "{checkout_body}");
+    let order_id = checkout_body["id"].as_i64().expect("order id") as i32;
+
+    let linked_account = sqlx::query_scalar::<_, Option<i32>>(
+        "SELECT customer_account_id FROM orders WHERE id = $1",
+    )
+    .bind(order_id)
+    .fetch_one(&pool)
+    .await
+    .expect("order exists");
+    assert_eq!(
+        linked_account, None,
+        "mismatched checkout email must not link order to caller's account"
+    );
+
+    let (me_status, me_body) =
+        common::request(app, Method::GET, "/api/account/me", Some(&token), None).await;
+    assert_eq!(me_status, StatusCode::OK, "{me_body}");
+    assert_eq!(me_body["orders"].as_array().map(Vec::len), Some(0));
+
+    let reset_url = online_shopping_api::modules::customer_auth::service::build_password_reset_url(
+        "https://ekowayhardware.com/",
+        "secret-reset-123",
+    );
+    assert_eq!(
+        reset_url,
+        "https://ekowayhardware.com/shop#reset_token=secret-reset-123"
+    );
+    assert!(!reset_url.contains("?reset_token="));
 }

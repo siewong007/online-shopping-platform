@@ -70,7 +70,10 @@ impl RateLimiter {
         }
         let key = client_ip::normalize_ip_for_rate_limit(ip);
         let now = Instant::now();
-        let mut guard = self.state.lock().expect("rate limiter lock");
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         if guard.windows.len() > SWEEP_THRESHOLD
             && now.duration_since(guard.last_sweep) >= SWEEP_INTERVAL
@@ -85,12 +88,23 @@ impl RateLimiter {
         }
 
         if !guard.windows.contains_key(&key) && guard.windows.len() >= MAX_TRACKED_KEYS {
-            guard
-                .windows
-                .retain(|_, window| now.duration_since(window.started_at) < WINDOW);
-            guard.last_sweep = now;
+            if now.duration_since(guard.last_sweep) >= Duration::from_secs(1) {
+                guard
+                    .windows
+                    .retain(|_, window| now.duration_since(window.started_at) < WINDOW);
+                guard.last_sweep = now;
+            }
             if guard.windows.len() >= MAX_TRACKED_KEYS {
-                return false;
+                // Bounded eviction: never lock out legitimate new shoppers when a distributed flood
+                // fills the map; evict the oldest window entry instead.
+                if let Some(oldest_key) = guard
+                    .windows
+                    .iter()
+                    .min_by_key(|(_, window)| window.started_at)
+                    .map(|(entry_key, _)| *entry_key)
+                {
+                    guard.windows.remove(&oldest_key);
+                }
             }
         }
 
@@ -119,8 +133,13 @@ pub async fn limit(
     request: Request,
     next: Next,
 ) -> Response {
-    // `parse_client_ip` always yields a validated address; fall back to normalized peer regardless.
-    let ip = client_ip::parse_client_ip(&headers, peer, state.trust_proxy);
+    // `parse_client_ip_with_options` always yields a validated address; fall back to normalized peer regardless.
+    let ip = client_ip::parse_client_ip_with_options(
+        &headers,
+        peer,
+        state.trust_proxy,
+        state.trust_cloudflare_header,
+    );
     if !state.rate_limiter.allows(ip) {
         return (
             StatusCode::TOO_MANY_REQUESTS,

@@ -16,11 +16,13 @@ pub struct AppState {
     pub emailer: Emailer,
     pub mfa: MfaConfig,
     pub trust_proxy: bool,
+    pub trust_cloudflare_header: bool,
     pub app_is_production: bool,
     pub rate_limiter: RateLimiter,
     pub turnstile: TurnstileConfig,
     pub frontend_origin: String,
     pub schema_verified: Arc<AtomicBool>,
+    pub allow_legacy_unpaid_checkout: bool,
 }
 
 impl AppState {
@@ -34,11 +36,13 @@ impl AppState {
             emailer: Emailer::disabled(),
             mfa: MfaConfig::disabled(),
             trust_proxy: false,
+            trust_cloudflare_header: false,
             app_is_production: false,
             rate_limiter: RateLimiter::disabled(),
             turnstile: TurnstileConfig::disabled(),
             frontend_origin: "http://localhost:5173".to_string(),
             schema_verified: Arc::new(AtomicBool::new(false)),
+            allow_legacy_unpaid_checkout: false,
         }
     }
 
@@ -52,11 +56,13 @@ impl AppState {
             emailer: Emailer::disabled(),
             mfa: MfaConfig::disabled(),
             trust_proxy: false,
+            trust_cloudflare_header: false,
             app_is_production: false,
             rate_limiter: RateLimiter::disabled(),
             turnstile: TurnstileConfig::disabled(),
             frontend_origin: "http://localhost:5173".to_string(),
             schema_verified: Arc::new(AtomicBool::new(false)),
+            allow_legacy_unpaid_checkout: false,
         }
     }
 
@@ -75,8 +81,18 @@ impl AppState {
         self
     }
 
+    pub fn with_trust_cloudflare_header(mut self, trust_cloudflare_header: bool) -> Self {
+        self.trust_cloudflare_header = trust_cloudflare_header;
+        self
+    }
+
     pub fn with_app_is_production(mut self, app_is_production: bool) -> Self {
         self.app_is_production = app_is_production;
+        self
+    }
+
+    pub fn with_allow_legacy_unpaid_checkout(mut self, allow: bool) -> Self {
+        self.allow_legacy_unpaid_checkout = allow;
         self
     }
 

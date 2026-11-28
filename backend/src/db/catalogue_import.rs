@@ -156,7 +156,15 @@ fn slugify(value: &str) -> String {
 
 fn resolve_category_slug_and_name(raw_category: &str) -> (String, String) {
     let trimmed = raw_category.trim();
-    let slug = slugify(trimmed);
+    let mut slug = slugify(trimmed);
+    if slug.len() > 64 {
+        slug = slug
+            .chars()
+            .take(64)
+            .collect::<String>()
+            .trim_matches('-')
+            .to_string();
+    }
     if slug == "all" {
         return ("uncategorized".to_string(), "Uncategorized".to_string());
     }
@@ -336,14 +344,23 @@ pub fn parse_catalogue_csv(body: &str) -> Result<(Vec<CatalogueImportRow>, Vec<S
 /// Upserts every row against (source_item_code, source_uom) so re-running the import
 /// refreshes prices and stock instead of duplicating the catalogue.
 pub async fn import_catalogue(pool: &PgPool, body: &str) -> Result<CatalogueImportReport> {
+    const MAX_IMPORT_ROWS: usize = 25_000;
     let owned_body = body.to_string();
-    let (rows, mut problems) =
+    let (mut rows, mut problems) =
         tokio::task::spawn_blocking(move || parse_catalogue_csv(&owned_body))
             .await
             .map_err(|error| anyhow!("Catalogue CSV parsing task failed: {error}"))??;
     if rows.is_empty() {
         bail!("No usable rows found in the file.");
     }
+    if rows.len() > MAX_IMPORT_ROWS {
+        bail!("Catalogue import exceeds the {MAX_IMPORT_ROWS}-row limit per upload.");
+    }
+    rows.sort_by(|a, b| {
+        a.item_code
+            .cmp(&b.item_code)
+            .then_with(|| a.uom.cmp(&b.uom))
+    });
 
     let low_stock_threshold =
         fetch_setting_int(pool, "inventory.import_low_stock_threshold", 3).await?;
@@ -416,7 +433,24 @@ pub async fn import_catalogue(pool: &PgPool, body: &str) -> Result<CatalogueImpo
                 name = EXCLUDED.name,
                 category_slug = EXCLUDED.category_slug,
                 price_cents = EXCLUDED.price_cents,
-                stock_quantity = EXCLUDED.stock_quantity,
+                stock_quantity = GREATEST(
+                    EXCLUDED.stock_quantity - COALESCE((
+                        SELECT SUM(oi.quantity)::integer
+                        FROM order_items oi
+                        JOIN orders o ON o.id = oi.order_id
+                        WHERE oi.product_id = products.id
+                          AND o.stock_released_at IS NULL
+                          AND o.fulfillment_status NOT IN ('completed', 'delivered', 'canceled', 'cancelled')
+                          AND NOT EXISTS (
+                              SELECT 1
+                              FROM invoices inv
+                              WHERE inv.order_id = o.id
+                                AND inv.voided_at IS NULL
+                                AND inv.exported_to_autocount_at IS NOT NULL
+                          )
+                    ), 0),
+                    0
+                ),
                 imported_at = now()
             RETURNING (xmax = 0) AS inserted
             "#,

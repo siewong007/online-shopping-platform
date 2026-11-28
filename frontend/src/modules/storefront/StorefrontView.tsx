@@ -322,7 +322,12 @@ export function StorefrontView({
           {!PURCHASE_ENABLED ? (
             <div className="shop-offline-banner worklist-offline-notice" role="status">
               <span>{t("shop.purchase.banner")}</span>
-              <a className="outline-button" href={WA_COUNTER} rel="noopener" target="_blank">
+              <a
+                className="outline-button"
+                href={WA_COUNTER}
+                rel="noopener noreferrer"
+                target="_blank"
+              >
                 {t("shop.purchase.askPrice")}
               </a>
             </div>
@@ -673,7 +678,7 @@ export function StorefrontView({
                               aria-label={`${t("shop.purchase.askPrice")}: ${product.name}`}
                               className="shop-add-to-cart"
                               href={askPriceHref(product.name)}
-                              rel="noopener"
+                              rel="noopener noreferrer"
                               target="_blank"
                             >
                               {t("shop.purchase.askPrice")}

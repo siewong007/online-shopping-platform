@@ -180,18 +180,39 @@ export function buildAdminTabSearch(tab: AdminTab, existingSearch = ""): string 
   return encoded ? `?${encoded}` : "";
 }
 
-export function consumePasswordResetToken(search: string): {
+export function consumePasswordResetToken(
+  search: string,
+  hash = ""
+): {
   token: string | null;
   search: string;
+  hash: string;
 } {
-  const params = new URLSearchParams(search);
+  const cleanSearch = search.startsWith("?") ? search.slice(1) : search;
+  const cleanHash = hash.startsWith("#") ? hash.slice(1) : hash;
+
+  const hashParams = new URLSearchParams(cleanHash);
+  const hashToken = hashParams.get("reset_token")?.trim() ?? "";
+  if (hashToken) {
+    hashParams.delete("reset_token");
+    const searchParams = new URLSearchParams(cleanSearch);
+    searchParams.delete("reset_token");
+    return {
+      token: hashToken,
+      search: searchParams.toString(),
+      hash: hashParams.toString()
+    };
+  }
+
+  const params = new URLSearchParams(cleanSearch);
   const rawToken = params.get("reset_token")?.trim() ?? "";
   if (!rawToken) {
-    return { token: null, search: search.startsWith("?") ? search.slice(1) : search };
+    return { token: null, search: cleanSearch, hash: cleanHash };
   }
   params.delete("reset_token");
   return {
     token: rawToken,
-    search: params.toString()
+    search: params.toString(),
+    hash: cleanHash
   };
 }

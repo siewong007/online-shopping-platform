@@ -70,17 +70,15 @@ impl Emailer {
 
         let username = std::env::var("SMTP_USERNAME")
             .ok()
-            .map(|value| value.trim().to_string());
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
         let password = std::env::var("SMTP_PASSWORD").ok();
-        if username.as_deref().is_some_and(str::is_empty) {
-            bail!("SMTP_USERNAME must not be empty when set");
-        }
 
         Ok(Self {
             enabled: true,
             host,
             port,
-            username: username.filter(|value| !value.is_empty()),
+            username,
             password,
             from,
         })
@@ -106,21 +104,34 @@ impl Emailer {
     /// it claims due rows and sends each through the SMTP relay. Failures back off
     /// exponentially in the database and surface as warnings plus an audit event once the row
     /// exhausts its attempts.
-    pub fn spawn_outbox_worker(&self, pool: PgPool) {
+    pub fn spawn_outbox_worker(
+        &self,
+        pool: PgPool,
+        mut shutdown: tokio::sync::watch::Receiver<bool>,
+    ) -> Option<tokio::task::JoinHandle<()>> {
         if !self.enabled {
-            return;
+            return None;
         }
         let emailer = self.clone();
-        tokio::spawn(async move {
+        Some(tokio::spawn(async move {
             let mut ticker = tokio::time::interval(OUTBOX_POLL_INTERVAL);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
-                ticker.tick().await;
-                if let Err(error) = emailer.process_outbox_batch(&pool).await {
-                    tracing::warn!(%error, "email outbox pass failed");
+                tokio::select! {
+                    _ = ticker.tick() => {
+                        if let Err(error) = emailer.process_outbox_batch(&pool).await {
+                            tracing::warn!(%error, "email outbox pass failed");
+                        }
+                    }
+                    changed = shutdown.changed() => {
+                        if changed.is_err() || *shutdown.borrow() {
+                            tracing::info!("email outbox worker stopping for shutdown");
+                            break;
+                        }
+                    }
                 }
             }
-        });
+        }))
     }
 
     async fn process_outbox_batch(&self, pool: &PgPool) -> Result<()> {
@@ -318,11 +329,11 @@ impl Emailer {
             .body(body.to_string())
             .context("transactional email could not be encoded")?;
 
-        transport
-            .send(message)
-            .await
-            .map_err(|error| anyhow::anyhow!("SMTP send failed: {error}"))?;
-        Ok(())
+        match tokio::time::timeout(Duration::from_secs(20), transport.send(message)).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(error)) => Err(anyhow::anyhow!("SMTP send failed: {error}")),
+            Err(_) => Err(anyhow::anyhow!("SMTP send timed out after 20s")),
+        }
     }
 }
 
@@ -454,6 +465,12 @@ mod tests {
         let emailer = Emailer::from_environment().expect("valid configuration");
         assert!(emailer.is_enabled());
         unsafe {
+            std::env::set_var("SMTP_USERNAME", "   ");
+        }
+        let emailer_blank_user = Emailer::from_environment().expect("blank username allowed");
+        assert!(emailer_blank_user.is_enabled());
+        assert!(emailer_blank_user.username.is_none());
+        unsafe {
             std::env::set_var("SMTP_FROM_ADDRESS", "not-an-address");
         }
         assert!(Emailer::from_environment().is_err());
@@ -462,6 +479,9 @@ mod tests {
         }
         unsafe {
             std::env::remove_var("SMTP_PORT");
+        }
+        unsafe {
+            std::env::remove_var("SMTP_USERNAME");
         }
         unsafe {
             std::env::remove_var("SMTP_FROM_ADDRESS");

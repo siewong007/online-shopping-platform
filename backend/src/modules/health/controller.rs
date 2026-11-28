@@ -53,6 +53,7 @@ pub async fn health(
                    customer_sessions.last_seen_at,
                    customer_sessions.mfa_verified_at,
                    admin_sessions.mfa_verified_at,
+                   admin_sessions.last_seen_at,
                    admin_mfa_factors.admin_user_id,
                    customer_mfa_factors.customer_account_id,
                    payment_activation_grants.id,

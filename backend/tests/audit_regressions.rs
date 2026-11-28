@@ -485,7 +485,9 @@ async fn delivery_invoice_persists_shipping_adds_delivery_line_seeds_payments_an
 #[sqlx::test]
 async fn account_register_does_not_hijack_existing_guest_portal_profile(pool: PgPool) {
     common::publish_seed_products(&pool).await;
+    common::create_admin(&pool, "Super Admin", "hijack-guard-admin", "secret123").await;
     let app = common::app(pool.clone());
+    let admin_token = common::login(app.clone(), "hijack-guard-admin", "secret123").await;
 
     let (order_status, order_body) = common::request(
         app.clone(),
@@ -500,6 +502,27 @@ async fn account_register_does_not_hijack_existing_guest_portal_profile(pool: Pg
     )
     .await;
     assert_eq!(order_status, StatusCode::CREATED, "{order_body}");
+    let order_id = order_body["id"].as_i64().expect("order id");
+    let order_total = order_body["total_cents"].as_i64().expect("total_cents");
+
+    // Settle payment so loyalty profile creation is triggered for the guest email.
+    let (pay_status, pay_body) = common::request(
+        app.clone(),
+        Method::POST,
+        "/api/admin/payments",
+        Some(&admin_token),
+        Some(json!({
+            "order_id": order_id,
+            "idempotency_key": format!("guest-loyalty-pay-{order_id}"),
+            "amount_cents": order_total,
+            "method": "Cash",
+            "status": "Captured",
+            "reference": "GLP-1",
+            "notes": ""
+        })),
+    )
+    .await;
+    assert_eq!(pay_status, StatusCode::CREATED, "{pay_body}");
 
     let linked_before = sqlx::query_scalar::<_, Option<i32>>(
         "SELECT customer_account_id FROM customer_portal_profiles WHERE customer_email = 'guest-loyalty@example.com'",
@@ -556,7 +579,7 @@ async fn customer_lookup_hides_profile_when_unpaid_and_exposes_total_cents(pool:
     let order_id = order_body["id"].as_i64().expect("order id");
     let total_cents = order_body["total_cents"].as_i64().expect("total_cents");
 
-    // Payment status defaults to 'unpaid' -> lookup should still return order + total_cents, but hide profile.
+    // Unauthenticated lookup hides loyalty profile PII both before and after payment.
     let (lookup_unpaid_status, lookup_unpaid_body) = common::request(
         app.clone(),
         Method::GET,
@@ -568,11 +591,10 @@ async fn customer_lookup_hides_profile_when_unpaid_and_exposes_total_cents(pool:
     assert_eq!(lookup_unpaid_status, StatusCode::OK, "{lookup_unpaid_body}");
     assert!(
         lookup_unpaid_body["profile"].is_null(),
-        "unpaid lookup must hide profile: {lookup_unpaid_body}"
+        "unauthenticated lookup must hide profile: {lookup_unpaid_body}"
     );
     assert_eq!(lookup_unpaid_body["orders"][0]["total_cents"], total_cents);
 
-    // Once paid, profile is returned.
     sqlx::query("UPDATE order_sales_meta SET payment_status = 'paid' WHERE order_id = $1")
         .bind(order_id as i32)
         .execute(&pool)
@@ -588,9 +610,183 @@ async fn customer_lookup_hides_profile_when_unpaid_and_exposes_total_cents(pool:
     )
     .await;
     assert_eq!(lookup_paid_status, StatusCode::OK, "{lookup_paid_body}");
-    assert_eq!(
-        lookup_paid_body["profile"]["customer_email"],
-        "unpaid-lookup@example.com"
+    assert!(
+        lookup_paid_body["profile"].is_null(),
+        "unauthenticated lookup must omit loyalty profile even when paid: {lookup_paid_body}"
     );
     assert_eq!(lookup_paid_body["orders"][0]["total_cents"], total_cents);
+}
+
+#[sqlx::test]
+async fn discount_flip_resets_paid_status_voided_invoice_reissues_and_image_dry_run_writes_nothing(
+    pool: PgPool,
+) {
+    common::publish_seed_products(&pool).await;
+    common::create_admin(&pool, "Super Admin", "inv-reissue-admin", "secret123").await;
+    let app = common::app(pool.clone());
+    let token = common::login(app.clone(), "inv-reissue-admin", "secret123").await;
+
+    // 1. 100%-discounted order starts `paid` with loyalty points; overriding discount to 0 on
+    //    invoice creation resets payment_status to `unpaid` and reverses awarded points.
+    let (v_status, v_body) = common::request(
+        app.clone(),
+        Method::POST,
+        "/api/admin/vouchers",
+        Some(&token),
+        Some(json!({
+            "code": "FREE100",
+            "title": "100% Off",
+            "description": "Free test voucher",
+            "discount_type": "percent_bps",
+            "discount_value": 10_000,
+            "minimum_subtotal_cents": 0,
+            "is_active": true,
+            "is_stackable": false,
+            "max_redemptions": null
+        })),
+    )
+    .await;
+    assert_eq!(v_status, StatusCode::CREATED, "{v_body}");
+
+    let (o_status, o_body) = common::request(
+        app.clone(),
+        Method::POST,
+        "/api/checkout",
+        None,
+        Some(json!({
+            "customer_name": "Free Then Unpaid",
+            "customer_email": "flip-unpaid@example.com",
+            "items": [{ "product_id": 1, "quantity": 1 }],
+            "voucher_code": "FREE100"
+        })),
+    )
+    .await;
+    assert_eq!(o_status, StatusCode::CREATED, "{o_body}");
+    let order_id = o_body["id"].as_i64().expect("order id") as i32;
+
+    let (status_before, total_orders_before, awarded_before): (String, i32, bool) = sqlx::query_as(
+        r#"
+        SELECT m.payment_status, p.total_orders, (o.loyalty_awarded_at IS NOT NULL)
+        FROM orders o
+        JOIN order_sales_meta m ON m.order_id = o.id
+        JOIN customer_portal_profiles p ON LOWER(p.customer_email) = 'flip-unpaid@example.com'
+        WHERE o.id = $1
+        "#,
+    )
+    .bind(order_id)
+    .fetch_one(&pool)
+    .await
+    .expect("meta and profile before override");
+    assert_eq!(status_before, "paid");
+    assert_eq!(total_orders_before, 1);
+    assert!(awarded_before);
+
+    // Clear the offer redemption so invoice discount_cents can be overridden back to 0 to
+    // exercise a `0 -> >0` total transition.
+    sqlx::query("DELETE FROM order_offer_redemptions WHERE order_id = $1")
+        .bind(order_id)
+        .execute(&pool)
+        .await
+        .expect("clear offer redemption to exercise 0 -> >0 discount flip");
+
+    let (inv1_status, inv1_body) = common::request(
+        app.clone(),
+        Method::POST,
+        &format!("/api/admin/invoices/from-order/{order_id}"),
+        Some(&token),
+        Some(json!({ "discount_cents": 0 })),
+    )
+    .await;
+    assert_eq!(inv1_status, StatusCode::CREATED, "{inv1_body}");
+    let inv1_id = inv1_body["id"].as_i64().expect("inv1 id");
+    assert!(inv1_body["total_cents"].as_i64().unwrap_or(0) > 0);
+
+    let (status_after, total_orders_after, awarded_after): (String, i32, bool) = sqlx::query_as(
+        r#"
+        SELECT m.payment_status, p.total_orders, (o.loyalty_awarded_at IS NOT NULL)
+        FROM orders o
+        JOIN order_sales_meta m ON m.order_id = o.id
+        JOIN customer_portal_profiles p ON LOWER(p.customer_email) = 'flip-unpaid@example.com'
+        WHERE o.id = $1
+        "#,
+    )
+    .bind(order_id)
+    .fetch_one(&pool)
+    .await
+    .expect("meta and profile after flip");
+    assert_eq!(status_after, "unpaid");
+    assert_eq!(total_orders_after, 0);
+    assert!(!awarded_after);
+
+    // 2. Duplicate active invoice on same order is rejected, but voiding allows re-issuing.
+    let (dup_status, _) = common::request(
+        app.clone(),
+        Method::POST,
+        &format!("/api/admin/invoices/from-order/{order_id}"),
+        Some(&token),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(dup_status, StatusCode::BAD_REQUEST);
+
+    let (void_status, void_body) = common::request(
+        app.clone(),
+        Method::POST,
+        &format!("/api/admin/invoices/{inv1_id}/void"),
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(void_status, StatusCode::OK, "{void_body}");
+
+    let (inv2_status, inv2_body) = common::request(
+        app,
+        Method::POST,
+        &format!("/api/admin/invoices/from-order/{order_id}"),
+        Some(&token),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(inv2_status, StatusCode::CREATED, "{inv2_body}");
+    assert_ne!(inv2_body["id"], inv1_id);
+
+    // 3. product_image_import dry_run = true leaves DB tables untouched.
+    sqlx::query(
+        "UPDATE products SET source_item_code = 'DRY-001', source_uom = 'UNIT' WHERE id = 1",
+    )
+    .execute(&pool)
+    .await
+    .expect("tag product 1");
+    let orig_image_url =
+        sqlx::query_scalar::<_, String>("SELECT image_url FROM products WHERE id = 1")
+            .fetch_one(&pool)
+            .await
+            .expect("orig image url");
+
+    let csv = "item_code,uom,image_url,source_owner,rights_status,match_confidence,review_status,candidate_page_url\nDRY-001,UNIT,/product-images/dry-run-check.webp,Ekoway,owned,A,approved,\n";
+    let report = online_shopping_api::db::import_product_image_manifest(
+        &pool,
+        csv,
+        true,
+        "inv-reissue-admin",
+    )
+    .await
+    .expect("dry run image import");
+    assert!(report.dry_run);
+    assert_eq!(report.products_matched, 1);
+    assert_eq!(report.products_updated, 1);
+
+    let image_url_after =
+        sqlx::query_scalar::<_, String>("SELECT image_url FROM products WHERE id = 1")
+            .fetch_one(&pool)
+            .await
+            .expect("image url after dry run");
+    assert_eq!(image_url_after, orig_image_url);
+    let hist_count = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM product_image_history WHERE product_id = 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("history count");
+    assert_eq!(hist_count, 0);
 }

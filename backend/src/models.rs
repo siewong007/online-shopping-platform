@@ -358,8 +358,8 @@ pub struct CustomerPortalProfile {
     pub customer_name: String,
     pub customer_email: String,
     pub membership_tier: String,
-    pub points_balance: i32,
-    pub lifetime_purchase_cents: i32,
+    pub points_balance: i64,
+    pub lifetime_purchase_cents: i64,
     pub total_orders: i32,
     pub linked_order_count: i64,
     pub last_purchase_at: Option<String>,
@@ -381,8 +381,8 @@ pub struct CustomerLookupProfile {
     pub customer_name: String,
     pub customer_email: String,
     pub membership_tier: String,
-    pub points_balance: i32,
-    pub lifetime_purchase_cents: i32,
+    pub points_balance: i64,
+    pub lifetime_purchase_cents: i64,
     pub total_orders: i32,
     pub last_purchase_at: Option<String>,
 }
@@ -509,7 +509,7 @@ pub struct MembershipTier {
 pub struct NextMembershipTier {
     pub name: String,
     pub min_lifetime_purchase_cents: i32,
-    pub remaining_cents: i32,
+    pub remaining_cents: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -586,8 +586,8 @@ pub struct CreateCustomerPortalProfileInput {
     pub customer_name: String,
     pub customer_email: String,
     pub membership_tier: String,
-    pub points_balance: i32,
-    pub lifetime_purchase_cents: i32,
+    pub points_balance: i64,
+    pub lifetime_purchase_cents: i64,
     pub total_orders: i32,
 }
 
@@ -596,8 +596,8 @@ pub struct UpdateCustomerPortalProfileInput {
     pub customer_name: String,
     pub customer_email: String,
     pub membership_tier: String,
-    pub points_balance: i32,
-    pub lifetime_purchase_cents: i32,
+    pub points_balance: i64,
+    pub lifetime_purchase_cents: i64,
     pub total_orders: i32,
 }
 

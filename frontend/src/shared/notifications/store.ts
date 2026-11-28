@@ -40,7 +40,10 @@ export function createNotificationStore(options: NotificationStoreOptions = {}):
   const maxVisible = Math.max(1, options.maxVisible ?? 5);
   const now = options.now ?? Date.now;
   const idFactory =
-    options.idFactory ?? (() => `notification-${now()}-${Math.random().toString(36).slice(2, 8)}`);
+    options.idFactory ??
+    (() =>
+      globalThis.crypto?.randomUUID?.() ??
+      `notification-${now()}-${Math.random().toString(36).slice(2, 8)}`);
   const scheduler = options.scheduler ?? defaultScheduler;
   const listeners = new Set<() => void>();
   const timers = new Map<string, unknown>();

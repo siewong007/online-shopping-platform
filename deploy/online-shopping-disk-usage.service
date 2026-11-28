@@ -8,3 +8,12 @@ After=network.target
 [Service]
 Type=oneshot
 ExecStart=/opt/online-shopping/check-disk-usage.sh
+TimeoutStartSec=120
+ProtectSystem=full
+ReadWritePaths=/opt/online-shopping
+PrivateTmp=true
+NoNewPrivileges=true
+RestrictSUIDSGID=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true

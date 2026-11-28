@@ -133,6 +133,7 @@ verify_restore() {
        shipping_service_rates.shipping_class, order_shipping_addresses.order_id,
        shipments.id, customer_sessions.user_agent, customer_sessions.last_seen_at,
        customer_sessions.mfa_verified_at, admin_sessions.mfa_verified_at,
+       admin_sessions.last_seen_at,
        admin_mfa_factors.admin_user_id, customer_mfa_factors.customer_account_id,
        payment_activation_grants.id, payment_gateway_events.id, payment_refunds.id,
        payment_stock_exceptions.id, portal_lookup_attempts.id, admin_login_failures.id,
@@ -146,7 +147,7 @@ CROSS JOIN payment_activation_grants CROSS JOIN payment_gateway_events
 CROSS JOIN payment_refunds CROSS JOIN payment_stock_exceptions
 CROSS JOIN portal_lookup_attempts CROSS JOIN admin_login_failures CROSS JOIN email_outbox
 CROSS JOIN customer_password_reset_tokens CROSS JOIN customer_auth_throttles
-LEFT JOIN product_reviews ON product_reviews.product_id = products.id LIMIT 0'
+LEFT JOIN product_reviews ON product_reviews.product_id = products.id WHERE FALSE LIMIT 0'
   if ! docker exec "${pass_env[@]}" "$CONTAINER" \
       psql -v ON_ERROR_STOP=1 -U "$DB_USER" -d "$DATABASE" -c "$readiness" >/dev/null 2>&1; then
     fail "restore_verify_failed" "readiness schema check failed after restore"
@@ -357,13 +358,13 @@ while (( $# > 0 )); do
   case "$1" in
     --verify)            VERIFY=1; shift ;;
     --restore)           RESTORE=1; shift ;;
-    --container)         COUNT_CONTAINER=$((COUNT_CONTAINER + 1)); CONTAINER="$2"; shift 2 ;;
-    --database)          COUNT_DATABASE=$((COUNT_DATABASE + 1)); DATABASE="$2"; shift 2 ;;
-    --db-user)           COUNT_DB_USER=$((COUNT_DB_USER + 1)); DB_USER="$2"; shift 2 ;;
-    --identity)          COUNT_IDENTITY=$((COUNT_IDENTITY + 1)); IDENTITY="$2"; shift 2 ;;
+    --container)         (( $# >= 2 )) || { log "ERROR $1 requires a value"; usage; exit 2; }; COUNT_CONTAINER=$((COUNT_CONTAINER + 1)); CONTAINER="$2"; shift 2 ;;
+    --database)          (( $# >= 2 )) || { log "ERROR $1 requires a value"; usage; exit 2; }; COUNT_DATABASE=$((COUNT_DATABASE + 1)); DATABASE="$2"; shift 2 ;;
+    --db-user)           (( $# >= 2 )) || { log "ERROR $1 requires a value"; usage; exit 2; }; COUNT_DB_USER=$((COUNT_DB_USER + 1)); DB_USER="$2"; shift 2 ;;
+    --identity)          (( $# >= 2 )) || { log "ERROR $1 requires a value"; usage; exit 2; }; COUNT_IDENTITY=$((COUNT_IDENTITY + 1)); IDENTITY="$2"; shift 2 ;;
     --destroy-target)    DESTROY_TARGET="yes"; shift ;;
-    --target-kind)       COUNT_TARGET_KIND=$((COUNT_TARGET_KIND + 1)); TARGET_KIND="$2"; shift 2 ;;
-    --confirm-production) COUNT_CONFIRM=$((COUNT_CONFIRM + 1)); CONFIRM_PRODUCTION="$2"; shift 2 ;;
+    --target-kind)       (( $# >= 2 )) || { log "ERROR $1 requires a value"; usage; exit 2; }; COUNT_TARGET_KIND=$((COUNT_TARGET_KIND + 1)); TARGET_KIND="$2"; shift 2 ;;
+    --confirm-production) (( $# >= 2 )) || { log "ERROR $1 requires a value"; usage; exit 2; }; COUNT_CONFIRM=$((COUNT_CONFIRM + 1)); CONFIRM_PRODUCTION="$2"; shift 2 ;;
     -h|--help)           usage; exit 0 ;;
     -*)                  log "ERROR unknown option: $1"; usage; exit 2 ;;
     *)                   ARCHIVES=$((ARCHIVES + 1)); ARCHIVE="$1"; shift ;;
@@ -467,6 +468,15 @@ if [[ "$MODE" == "restore" ]]; then
   if [[ -n "${PGPASSWORD:-}" ]]; then
     export PGPASSWORD
     pass_env=(-e PGPASSWORD)
+  fi
+  if [[ "$TARGET_KIND" == "production" ]]; then
+    active_conns=$(docker exec "${pass_env[@]}" "$CONTAINER" \
+      psql -At -v ON_ERROR_STOP=1 -U "$DB_USER" -d "$DATABASE" \
+      -c "SELECT count(*) FROM pg_stat_activity WHERE datname = '$DATABASE' AND pid <> pg_backend_pid()" \
+      2>/dev/null | tr -d ' \r' || true)
+    if [[ "$active_conns" =~ ^[0-9]+$ && "$active_conns" -gt 0 ]]; then
+      fail "active_connections" "$active_conns active database session(s) exist on $DATABASE; stop backend clients before restoring production"
+    fi
   fi
   if ! docker exec -i "${pass_env[@]}" "$CONTAINER" \
       pg_restore --no-owner --no-acl --clean --if-exists --single-transaction --exit-on-error \

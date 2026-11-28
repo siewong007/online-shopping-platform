@@ -36,7 +36,7 @@ pub async fn lookup_customer_portal(
         return Err((StatusCode::BAD_REQUEST, "Email is required.".to_string()));
     }
 
-    if !email.contains('@') {
+    if !crate::security::is_valid_email(email) {
         return Err((
             StatusCode::BAD_REQUEST,
             "Email must be a valid address.".to_string(),
@@ -54,7 +54,12 @@ pub async fn lookup_customer_portal(
         &state.pool,
         email,
         order_id,
-        &client_ip::rate_limit_ip(&headers, peer, state.trust_proxy),
+        &client_ip::rate_limit_ip_with_options(
+            &headers,
+            peer,
+            state.trust_proxy,
+            state.trust_cloudflare_header,
+        ),
     )
     .await
     .map(Json)

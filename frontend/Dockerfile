@@ -19,6 +19,10 @@ ARG VITE_ENABLE_ADMIN=false
 ENV VITE_ENABLE_ADMIN=$VITE_ENABLE_ADMIN
 ARG VITE_ENABLE_DELIVERY=false
 ENV VITE_ENABLE_DELIVERY=$VITE_ENABLE_DELIVERY
+ARG VITE_ENABLE_PURCHASE=true
+ENV VITE_ENABLE_PURCHASE=$VITE_ENABLE_PURCHASE
+ARG VITE_ENABLE_CARD_PAY=false
+ENV VITE_ENABLE_CARD_PAY=$VITE_ENABLE_CARD_PAY
 # Public Cloudflare Turnstile site key — safe to bake into the bundle; the paired secret
 # stays server-side. Empty = widgets render nothing and the backend's fail-open applies.
 ARG VITE_TURNSTILE_SITE_KEY=
@@ -26,7 +30,7 @@ ENV VITE_TURNSTILE_SITE_KEY=$VITE_TURNSTILE_SITE_KEY
 
 RUN bun run build
 
-FROM nginx:alpine
+FROM nginx:1.27-alpine
 
 RUN apk add --no-cache curl
 
@@ -35,7 +39,8 @@ COPY --from=builder /app/dist /usr/share/nginx/html
 
 RUN addgroup -g 1000 appuser && \
     adduser -D -u 1000 -G appuser appuser && \
-    chown -R appuser:appuser /usr/share/nginx/html /var/cache/nginx /var/log/nginx && \
+    chmod -R a+rX /usr/share/nginx/html && \
+    chown -R appuser:appuser /var/cache/nginx /var/log/nginx && \
     touch /var/run/nginx.pid && \
     chown appuser:appuser /var/run/nginx.pid
 

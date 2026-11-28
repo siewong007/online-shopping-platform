@@ -5,6 +5,9 @@ on:
   push:
     branches: [master]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -12,6 +15,7 @@ concurrency:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: backend
@@ -32,20 +36,29 @@ jobs:
     env:
       DATABASE_URL: postgres://project_depot:project_depot@localhost:5432/project_depot
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Install pinned Rust toolchain
         run: rustup show
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: backend
+
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: cargo-audit
 
       - name: Check formatting
         run: cargo fmt --check
 
       - name: Lint
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Audit Rust dependencies
+        run: cargo audit --ignore RUSTSEC-2026-0459 --ignore RUSTSEC-2023-0071
 
       - name: Apply database migrations
         run: |
@@ -55,23 +68,26 @@ jobs:
           done
 
       - name: Run tests
-        run: cargo test
+        run: cargo test --locked
 
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.3.14
 
       # setup-bun only caches the Bun binary itself; package caching is keyed on the lockfile.
       - name: Cache Bun dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('frontend/bun.lock') }}
@@ -79,7 +95,10 @@ jobs:
             bun-${{ runner.os }}-
 
       - name: Install dependencies
-        run: bun install
+        run: bun install --frozen-lockfile
+
+      - name: Audit JS dependencies
+        run: bun audit --audit-level=high
 
       - name: Check code formatting
         run: bun run format:check
@@ -99,6 +118,7 @@ jobs:
   backup-restore:
     name: Backup/restore guardrail tests
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     # Single source of truth for the shell scripts that must pass bash -n and ShellCheck.
     # Keep identical to the SCRIPTS list in scripts/run-all-checks.sh (CI cannot source that
     # file: repository scripts are mode 100644 and CI must not depend on executable bits).
@@ -123,6 +143,7 @@ jobs:
         scripts/test-predeploy.sh
         scripts/test-deploy.sh
         scripts/test-backup-health.sh
+        scripts/test-disk-usage.sh
         scripts/test-preflight-capacity.sh
         scripts/test-release-bundle.sh
         scripts/test-restore-atomicity.sh
@@ -132,7 +153,9 @@ jobs:
         scripts/test-snapshot-publish.sh
         scripts/test-systemd-units.sh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Install shellcheck, age and rclone
         run: sudo apt-get update && sudo apt-get install -y shellcheck age rclone
@@ -149,9 +172,11 @@ jobs:
       - name: ShellCheck (LF-normalized copies)
         run: |
           set -euo pipefail
+          tmp_dir=$(mktemp -d)
+          trap 'rm -rf "$tmp_dir"' EXIT
           for f in $SHELL_SCRIPTS; do
-            sed 's/\r$//' "$f" > "/tmp/lf-$(basename "$f")"
-            shellcheck -x "/tmp/lf-$(basename "$f")"
+            sed 's/\r$//' "$f" > "$tmp_dir/lf-$(basename "$f")"
+            shellcheck -x "$tmp_dir/lf-$(basename "$f")"
             echo "  ok: $f"
           done
 
@@ -198,6 +223,9 @@ jobs:
 
       - name: Run backup health suite
         run: bash scripts/test-backup-health.sh
+
+      - name: Run disk usage monitor suite
+        run: bash scripts/test-disk-usage.sh
 
       - name: Run preflight/backup capacity parity suite
         run: bash scripts/test-preflight-capacity.sh

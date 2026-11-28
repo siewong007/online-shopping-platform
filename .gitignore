@@ -23,3 +23,7 @@ ekoway-landing/.image-slots.state.json
 deploy/backup.env
 deploy/backup-status.json
 **/backup-status.json
+deploy/basic-auth.hash
+deploy/basic-auth.password
+*.dump
+*.dump.age

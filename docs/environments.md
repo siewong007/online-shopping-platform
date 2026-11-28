@@ -38,15 +38,17 @@ Templates live in `backend/.env.example` and `frontend/.env.example`. Never comm
 | Variable | Required | Default | Description |
 |---|---|---|---|
 | `DATABASE_URL` | **Yes** | — | PostgreSQL connection string (`postgres://project_depot:project_depot@localhost:5433/project_depot` locally) |
-| `DATABASE_MAX_CONNECTIONS` | No | `25` | SQLx pool max connections (clamped `5..=100`) |
+| `DATABASE_MAX_CONNECTIONS` | No | `25` | SQLx pool max connections (clamped `5..=100`; `deploy/docker-compose.{prod,staging}.yml` set `12` to leave VPS RAM headroom) |
 | `APP_HOST` | No | `127.0.0.1` | Bind interface for Axum HTTP server (`0.0.0.0` inside Docker) |
 | `APP_PORT` | No | `4000` | Port for Axum HTTP server |
-| `APP_ENV` | No | `development` | `development` or `production`; `production` disables legacy unpaid `POST /api/checkout` |
-| `FRONTEND_ORIGIN` | **Yes** | `http://localhost:5173` | Allowed CORS origin and redirect validation base |
+| `APP_ENV` | No | `development` | `development` or `production`; fails closed in production if Turnstile uses a non-Cloudflare URL or `ALLOW_LEGACY_UNPAID_CHECKOUT` is unset without test context |
+| `ALLOW_LEGACY_UNPAID_CHECKOUT` | No | `false` | Fail-closed gate for deprecated unpaid `POST /api/checkout` (returns `410 Gone` unless explicitly set `true` in non-production environments) |
+| `FRONTEND_ORIGIN` | **Yes** | `http://localhost:5173` | Allowed CORS origin and redirect validation base (used for `#reset_token=` customer password-reset links) |
 | `PUBLIC_SITE_ORIGIN` | No | `https://ekowayhardware.com` | Canonical origin used by `/api/storefront/sitemap.xml` |
 | `ADMIN_SEED_PASSWORD` | No | Random on first boot | Initial password for seeded `admin` super admin (≥ 12 chars + complexity) |
-| `RATE_LIMIT_PER_MINUTE` | No | `120` | Fixed-window per-IP request limit on public routes (`0` disables) |
-| `TRUST_PROXY` | No | `true` | Trusts `X-Forwarded-For` / `CF-Connecting-IP` headers for client IP resolution |
+| `RATE_LIMIT_PER_MINUTE` | No | `120` | Fixed-window per-IP request limit on public routes (`0` disables); admin sessions enforce a `2h` idle timeout (`last_seen_at`) and `24h` absolute TTL |
+| `TRUST_PROXY` | No | `true` | Trusts `X-Forwarded-For` / `X-Real-IP` headers from the reverse proxy for client IP resolution |
+| `TRUST_CLOUDFLARE_HEADER` | No | `false` | Trusts `CF-Connecting-IP` (set to `true` in `deploy/docker-compose.{prod,staging}.yml` behind Cloudflare proxy) |
 | `MFA_ENCRYPTION_KEY` | Recommended | — | 32-byte base64 or hex key encrypting TOTP secrets (`openssl rand -base64 32`) |
 | `PAYMENT_ACTIVATION_MODE` | No | `disabled` | `disabled`, `controlled` (requires single-use admin grant header), or `public` |
 | `PAYMENT_PRIMARY_PROVIDER` | No | `""` (senangPay fallback) | Set `hitpay` when HitPay credentials are configured |
@@ -91,7 +93,7 @@ bash scripts/run-all-checks.sh
 
 | Workflow | Trigger | Purpose |
 |---|---|---|
-| `.github/workflows/ci.yml` | `pull_request` + push to `master` | Runs Rust fmt/clippy/migrations/tests, Bun format/lint/typecheck/test/build, `bash -n` + ShellCheck + `systemd-analyze verify`, 11 unit guardrail suites, and 3 isolated Docker Postgres disaster-recovery suites |
-| `.github/workflows/deploy-staging.yml` | `workflow_run` after `CI` succeeds on `master`, or `workflow_dispatch` | Builds `linux/amd64` images (currently with `VITE_ENABLE_SHOP=false`, `VITE_ENABLE_ADMIN=false`, `VITE_ENABLE_DELIVERY=false`), uploads checksummed bundle via SSH to `/opt/online-shopping-staging`, and verifies `https://staging.ekowayhardware.com/health` |
-| `.github/workflows/deploy.yml` | `workflow_run` after `CI` succeeds on `master` only (no manual dispatch) | Builds `linux/amd64` images (same flags), checks VPS disk capacity, deploys checksummed bundle to `/opt/online-shopping`, runs pre-deploy encrypted dump + post-deploy backup check, and verifies `https://ekowayhardware.com/health` |
+| `.github/workflows/ci.yml` | `pull_request` + push to `master` | Runs Rust fmt/clippy/`cargo audit`/migrations/tests, Bun format/lint/typecheck/test/build/`bun audit`, `bash -n` + ShellCheck + `systemd-analyze verify`, 12 unit guardrail suites (including `scripts/test-disk-usage.sh`), and 3 isolated Docker Postgres disaster-recovery suites |
+| `.github/workflows/deploy-staging.yml` | `workflow_run` after `CI` succeeds on `master`, or `workflow_dispatch` (enforces `master` + passing `CI` run) | Builds `linux/amd64` images with scoped BuildKit caches, uploads checksummed bundle via SSH to `/opt/online-shopping-staging`, and verifies `https://staging.ekowayhardware.com/health` |
+| `.github/workflows/deploy.yml` | `workflow_run` after `Deploy staging` succeeds on `master` only (no manual dispatch) | Builds `linux/amd64` images with scoped BuildKit caches, checks VPS disk capacity, deploys checksummed bundle to `/opt/online-shopping`, runs pre-deploy encrypted dump + post-deploy backup check, and verifies `https://ekowayhardware.com/health` |
 | `.github/workflows/pg-upgrade.yml` | `workflow_dispatch` (`UPGRADE POSTGRES`) | Runs dry-run preflight then executes `scripts/upgrade-postgres-cluster.sh` on the VPS and commits the updated `postgres:` tag pin to Git |

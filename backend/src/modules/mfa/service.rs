@@ -25,7 +25,9 @@ use crate::{
 fn challenge_verify_lock(token_hash: &str) -> Arc<AsyncMutex<()>> {
     static LOCKS: OnceLock<StdMutex<HashMap<String, Arc<AsyncMutex<()>>>>> = OnceLock::new();
     let map = LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
-    let mut guard = map.lock().expect("mfa challenge lock map");
+    let mut guard = map
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if guard.len() > 2048 {
         guard.retain(|_, lock| Arc::strong_count(lock) > 1);
     }
@@ -38,7 +40,24 @@ fn challenge_verify_lock(token_hash: &str) -> Arc<AsyncMutex<()>> {
 fn mfa_disable_lock(user_id: i32) -> Arc<AsyncMutex<()>> {
     static LOCKS: OnceLock<StdMutex<HashMap<i32, Arc<AsyncMutex<()>>>>> = OnceLock::new();
     let map = LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
-    let mut guard = map.lock().expect("mfa disable lock map");
+    let mut guard = map
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if guard.len() > 2048 {
+        guard.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
+    guard
+        .entry(user_id)
+        .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+        .clone()
+}
+
+fn mfa_enrollment_lock(user_id: i32) -> Arc<AsyncMutex<()>> {
+    static LOCKS: OnceLock<StdMutex<HashMap<i32, Arc<AsyncMutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
+    let mut guard = map
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if guard.len() > 2048 {
         guard.retain(|_, lock| Arc::strong_count(lock) > 1);
     }
@@ -124,35 +143,57 @@ fn decode_hex_str(raw: &str) -> Result<Vec<u8>> {
         .collect()
 }
 
-fn encrypt_secret(key: &[u8; 32], plaintext: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
+fn mfa_v2_aad(admin_user_id: i32) -> Vec<u8> {
+    format!("admin_mfa_v2:{admin_user_id}").into_bytes()
+}
+
+fn encrypt_secret_v2(
+    key: &[u8; 32],
+    plaintext: &[u8],
+    admin_user_id: i32,
+) -> Result<(Vec<u8>, Vec<u8>)> {
     let cipher = XChaCha20Poly1305::new_from_slice(key)
         .map_err(|_| anyhow::anyhow!("MFA encryption key has the wrong length"))?;
     let mut nonce_bytes = [0_u8; 24];
     OsRng.fill_bytes(&mut nonce_bytes);
+    let aad = mfa_v2_aad(admin_user_id);
     let ciphertext = cipher
         .encrypt(
             (&nonce_bytes).into(),
             Payload {
                 msg: plaintext,
-                aad: &[],
+                aad: &aad,
             },
         )
         .map_err(|_| anyhow::anyhow!("MFA secret encryption failed"))?;
     Ok((ciphertext, nonce_bytes.to_vec()))
 }
 
-fn decrypt_secret(key: &[u8; 32], ciphertext: &[u8], nonce: &[u8]) -> Result<Vec<u8>> {
+fn decrypt_secret_with_version(
+    key: &[u8; 32],
+    ciphertext: &[u8],
+    nonce: &[u8],
+    key_version: i16,
+    admin_user_id: i32,
+) -> Result<Vec<u8>> {
     let cipher = XChaCha20Poly1305::new_from_slice(key)
         .map_err(|_| anyhow::anyhow!("MFA encryption key has the wrong length"))?;
     let nonce: [u8; 24] = nonce
         .try_into()
         .map_err(|_| anyhow::anyhow!("stored MFA nonce is malformed"))?;
+    let aad_storage;
+    let aad: &[u8] = if key_version >= 2 {
+        aad_storage = mfa_v2_aad(admin_user_id);
+        &aad_storage
+    } else {
+        &[]
+    };
     cipher
         .decrypt(
             (&nonce).into(),
             Payload {
                 msg: ciphertext,
-                aad: &[],
+                aad,
             },
         )
         .map_err(|_| anyhow::anyhow!("stored MFA secret could not be decrypted with this key"))
@@ -182,16 +223,38 @@ const RECOVERY_ALPHABET: &[u8] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 
 fn generate_recovery_code() -> String {
     const ALPHABET: &[u8] = RECOVERY_ALPHABET;
+    let limit = 256 - (256 % ALPHABET.len());
     let mut chars = [0_u8; 10];
-    OsRng.fill_bytes(&mut chars);
-    chars
-        .iter_mut()
-        .for_each(|byte| *byte = ALPHABET[(*byte as usize) % ALPHABET.len()]);
+    let mut random_bytes = [0_u8; 16];
+    let mut filled = 0;
+    while filled < chars.len() {
+        OsRng.fill_bytes(&mut random_bytes);
+        for &byte in &random_bytes {
+            if (byte as usize) < limit {
+                chars[filled] = ALPHABET[(byte as usize) % ALPHABET.len()];
+                filled += 1;
+                if filled == chars.len() {
+                    break;
+                }
+            }
+        }
+    }
     format!(
         "{}-{}",
         std::str::from_utf8(&chars[..5]).expect("alphabet is ascii"),
         std::str::from_utf8(&chars[5..]).expect("alphabet is ascii"),
     )
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0_u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 fn build_totp(
@@ -211,8 +274,8 @@ fn build_totp(
     .map_err(|error| anyhow::anyhow!("TOTP parameters are invalid: {error}"))
 }
 
-/// Verifies `code` against the current and adjacent time steps, returning the matched step index
-/// so replays of one code can be rejected via `last_accepted_step`.
+/// Verifies `code` against the current and adjacent time steps using constant-time byte
+/// comparisons across all drift steps, returning the matched step index so replays can be rejected.
 fn verify_totp_code(totp: &totp_rs::TOTP, code: &str) -> Option<i64> {
     let now_step = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -220,14 +283,26 @@ fn verify_totp_code(totp: &totp_rs::TOTP, code: &str) -> Option<i64> {
         .as_secs()
         / TOTP_STEP_SECONDS;
     let normalized = code.trim().replace(' ', "");
-    (0..=TOTP_ALLOWED_STEP_DRIFT * 2)
-        .map(|offset| (now_step + offset).saturating_sub(TOTP_ALLOWED_STEP_DRIFT))
-        .find(|step| normalized == totp.generate(step * TOTP_STEP_SECONDS))
-        .map(|step| step as i64)
+    let mut matched = None;
+    for offset in 0..=TOTP_ALLOWED_STEP_DRIFT * 2 {
+        let step = (now_step + offset).saturating_sub(TOTP_ALLOWED_STEP_DRIFT);
+        let candidate = totp.generate(step * TOTP_STEP_SECONDS);
+        if constant_time_eq(normalized.as_bytes(), candidate.as_bytes()) && matched.is_none() {
+            matched = Some(step as i64);
+        }
+    }
+    matched
 }
 
 fn map_mfa_error(context: &'static str) -> impl Fn(anyhow::Error) -> HttpError {
     move |error| {
+        if crate::security::is_argon2_busy_error(&error) {
+            tracing::warn!(%error, context, "admin MFA throttled by Argon2 concurrency guard");
+            return (
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "Authentication service is temporarily busy. Please try again shortly.".to_string(),
+            );
+        }
         tracing::error!(%error, context, "admin MFA operation failed");
         (
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
@@ -240,10 +315,50 @@ pub async fn begin_enrollment(
     pool: &PgPool,
     identity: &AdminIdentity,
     config: &MfaConfig,
+    current_password: &str,
+    source_ip: &str,
 ) -> Result<dto::AdminMfaEnrollmentStart, HttpError> {
+    let lock = mfa_enrollment_lock(identity.user_id);
+    let _guard = lock.lock().await;
+
+    let throttle_key = format!("mfaenroll:{}", identity.username);
+    let (failures_for_user, failures_from_ip) =
+        db::count_recent_admin_login_failures(pool, &throttle_key, source_ip)
+            .await
+            .map_err(map_mfa_error("enrollment start"))?;
+    if failures_for_user >= 5 || failures_from_ip >= 20 {
+        return Err((
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            "Too many failed multi-factor confirmation attempts. Try again later.".to_string(),
+        ));
+    }
+
     let key = config
         .encryption_key()
         .map_err(map_mfa_error("enrollment start"))?;
+
+    let admin_user = db::fetch_admin_user_by_username(pool, &identity.username)
+        .await
+        .map_err(map_mfa_error("enrollment start"))?
+        .filter(|user| user.is_active);
+    let active_hash = admin_user.map(|user| user.password_hash);
+    let password_ok = !current_password.is_empty()
+        && current_password.len() <= 128
+        && security::verify_admin_password_or_dummy_async(
+            current_password.to_string(),
+            active_hash,
+        )
+        .await
+        .map_err(map_mfa_error("enrollment start"))?;
+    if !password_ok {
+        let _ = db::record_admin_login_failure(pool, &throttle_key, source_ip).await;
+        return Err((
+            axum::http::StatusCode::UNAUTHORIZED,
+            "Current password is incorrect.".to_string(),
+        ));
+    }
+    let _ = db::clear_admin_login_failures(pool, &throttle_key, source_ip).await;
+
     if db::fetch_active_admin_factor(pool, identity.user_id)
         .await
         .map_err(map_mfa_error("enrollment start"))?
@@ -272,8 +387,8 @@ pub async fn begin_enrollment(
         .to_encoded()
         .to_string();
 
-    let (ciphertext, nonce) =
-        encrypt_secret(key, &secret).map_err(map_mfa_error("enrollment start"))?;
+    let (ciphertext, nonce) = encrypt_secret_v2(key, &secret, identity.user_id)
+        .map_err(map_mfa_error("enrollment start"))?;
     // The pending secret lives server-side in an enrollment challenge; the client confirms by
     // typing a code, so the challenge token never leaves the server.
     db::insert_admin_mfa_challenge(
@@ -303,6 +418,9 @@ pub async fn confirm_enrollment(
     bearer_token: &str,
     code: &str,
 ) -> Result<dto::AdminMfaRecoveryCodes, HttpError> {
+    let lock = mfa_enrollment_lock(identity.user_id);
+    let _guard = lock.lock().await;
+
     let key = config
         .encryption_key()
         .map_err(map_mfa_error("enrollment confirm"))?;
@@ -349,8 +467,9 @@ pub async fn confirm_enrollment(
         ));
     }
 
-    let secret =
-        decrypt_secret(key, &ciphertext, &nonce).map_err(map_mfa_error("enrollment confirm"))?;
+    let secret = decrypt_secret_with_version(key, &ciphertext, &nonce, 2, identity.user_id)
+        .or_else(|_| decrypt_secret_with_version(key, &ciphertext, &nonce, 1, identity.user_id))
+        .map_err(map_mfa_error("enrollment confirm"))?;
     let totp = build_totp(&secret, None, "enrollment".to_string())
         .map_err(map_mfa_error("enrollment confirm"))?;
     let Some(matched_step) = verify_totp_code(&totp, code) else {
@@ -367,12 +486,15 @@ pub async fn confirm_enrollment(
         ));
     };
 
+    let (factor_ciphertext, factor_nonce) = encrypt_secret_v2(key, &secret, identity.user_id)
+        .map_err(map_mfa_error("enrollment confirm"))?;
+
     let recovery_codes = (0..RECOVERY_CODE_COUNT)
         .map(|_| generate_recovery_code())
         .collect::<Vec<_>>();
     let mut hashes = Vec::with_capacity(RECOVERY_CODE_COUNT);
     for recovery_code in &recovery_codes {
-        let hash = security::hash_password_async(recovery_code.clone())
+        let hash = security::hash_admin_password_async(recovery_code.clone())
             .await
             .map_err(map_mfa_error("enrollment confirm"))?;
         hashes.push(hash);
@@ -410,7 +532,7 @@ pub async fn confirm_enrollment(
         r#"
         INSERT INTO admin_mfa_factors
             (admin_user_id, secret_ciphertext, nonce, key_version, last_accepted_step)
-        VALUES ($1, $2, $3, 1, $4)
+        VALUES ($1, $2, $3, 2, $4)
         ON CONFLICT (admin_user_id) DO UPDATE
         SET secret_ciphertext = EXCLUDED.secret_ciphertext,
             nonce = EXCLUDED.nonce,
@@ -421,8 +543,8 @@ pub async fn confirm_enrollment(
         "#,
     )
     .bind(identity.user_id)
-    .bind(&ciphertext)
-    .bind(&nonce)
+    .bind(&factor_ciphertext)
+    .bind(&factor_nonce)
     .bind(matched_step)
     .execute(&mut *tx)
     .await
@@ -473,6 +595,7 @@ pub async fn disable_factor(
     pool: &PgPool,
     identity: &AdminIdentity,
     config: &MfaConfig,
+    bearer_token: &str,
     input: &dto::AdminMfaDisableInput,
 ) -> Result<(), HttpError> {
     let lock = mfa_disable_lock(identity.user_id);
@@ -499,8 +622,14 @@ pub async fn disable_factor(
                 "Multi-factor authentication is not enabled on this account.".to_string(),
             )
         })?;
-    let secret = decrypt_secret(key, &factor.secret_ciphertext, &factor.nonce)
-        .map_err(map_mfa_error("disable"))?;
+    let secret = decrypt_secret_with_version(
+        key,
+        &factor.secret_ciphertext,
+        &factor.nonce,
+        factor.key_version,
+        identity.user_id,
+    )
+    .map_err(map_mfa_error("disable"))?;
     let totp =
         build_totp(&secret, None, "disable".to_string()).map_err(map_mfa_error("disable"))?;
 
@@ -523,11 +652,12 @@ pub async fn disable_factor(
         .map(str::trim)
         .filter(|recovery| !recovery.is_empty() && recovery.len() <= 64)
     {
+        let normalized_recovery = recovery.to_ascii_uppercase();
         let candidates = db::fetch_unused_admin_recovery_hashes(pool, identity.user_id)
             .await
             .map_err(map_mfa_error("disable"))?;
         for (row_id, hash) in candidates {
-            if security::verify_password_async(recovery.to_string(), hash)
+            if security::verify_admin_password_async(normalized_recovery.clone(), hash)
                 .await
                 .map_err(map_mfa_error("disable"))?
             {
@@ -546,7 +676,7 @@ pub async fn disable_factor(
         .filter(|user| user.is_active);
     let active_hash = admin_user.map(|user| user.password_hash);
     let password_ok = input.password.len() <= 128
-        && security::verify_password_or_dummy_async(input.password.clone(), active_hash)
+        && security::verify_admin_password_or_dummy_async(input.password.clone(), active_hash)
             .await
             .map_err(map_mfa_error("disable"))?;
 
@@ -613,11 +743,19 @@ pub async fn disable_factor(
     .await
     .map_err(|e| map_mfa_error("disable")(e.into()))?;
 
+    let bearer_token_hash = security::sha256_hex(bearer_token.as_bytes());
+    sqlx::query("DELETE FROM admin_sessions WHERE admin_user_id = $1 AND token <> $2")
+        .bind(identity.user_id)
+        .bind(&bearer_token_hash)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| map_mfa_error("disable")(e.into()))?;
+
     tx.commit()
         .await
         .map_err(|e| map_mfa_error("disable")(e.into()))?;
 
-    let _ = db::clear_admin_login_failures(pool, &throttle_key).await;
+    let _ = db::clear_admin_login_failures(pool, &throttle_key, "self").await;
     audit_event(pool, &identity.username, "disabled").await;
     Ok(())
 }
@@ -806,8 +944,14 @@ pub async fn complete_login(
         .await
         .map_err(map_mfa_error("login verify"))?
         .ok_or_else(mfa_login_rejection)?;
-    let secret = decrypt_secret(key, &factor.secret_ciphertext, &factor.nonce)
-        .map_err(|_| mfa_login_rejection())?;
+    let secret = decrypt_secret_with_version(
+        key,
+        &factor.secret_ciphertext,
+        &factor.nonce,
+        factor.key_version,
+        admin_user_id,
+    )
+    .map_err(map_mfa_error("login verify"))?;
 
     let mut verified_step = None;
     let mut matched_recovery_id: Option<i32> = None;
@@ -830,13 +974,14 @@ pub async fn complete_login(
         .map(str::trim)
         .filter(|recovery| !recovery.is_empty() && recovery.len() <= 64)
     {
+        let normalized_recovery = recovery.to_ascii_uppercase();
         // Recovery codes are stored under salted Argon2 hashes, so candidate verification runs
         // off the async worker pool and the matched row is consumed inside the final transaction.
         let candidates = db::fetch_unused_admin_recovery_hashes(pool, admin_user_id)
             .await
             .map_err(map_mfa_error("login verify"))?;
         for (row_id, hash) in candidates {
-            if security::verify_password_async(recovery.to_string(), hash)
+            if security::verify_admin_password_async(normalized_recovery.clone(), hash)
                 .await
                 .map_err(map_mfa_error("login verify"))?
             {
@@ -936,7 +1081,7 @@ pub async fn complete_login(
     sqlx::query(
         r#"
         INSERT INTO admin_sessions (token, admin_user_id, expires_at, mfa_verified_at)
-        VALUES ($1, $2, now() + interval '7 days', now())
+        VALUES ($1, $2, now() + interval '24 hours', now())
         "#,
     )
     .bind(&hashed_session_token)
@@ -952,7 +1097,7 @@ pub async fn complete_login(
     if let Err(error) = db::delete_expired_admin_sessions(pool).await {
         tracing::warn!("failed to purge expired admin sessions: {error:?}");
     }
-    if let Err(error) = db::clear_admin_login_failures(pool, &login_throttle_key).await {
+    if let Err(error) = db::clear_admin_login_failures(pool, &login_throttle_key, source_ip).await {
         tracing::warn!("failed to clear admin login failures: {error:?}");
     }
 
@@ -1002,17 +1147,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn secret_encryption_roundtrips_and_rejects_other_keys() {
+    fn secret_encryption_roundtrips_and_rejects_other_keys_and_users() {
         let key = [7_u8; 32];
-        let (ciphertext, nonce) = encrypt_secret(&key, b"totp-secret-bytes").unwrap();
+        let (ciphertext, nonce) = encrypt_secret_v2(&key, b"totp-secret-bytes", 11).unwrap();
         assert_ne!(ciphertext, b"totp-secret-bytes");
         assert_eq!(
-            decrypt_secret(&key, &ciphertext, &nonce).unwrap(),
+            decrypt_secret_with_version(&key, &ciphertext, &nonce, 2, 11).unwrap(),
             b"totp-secret-bytes"
         );
 
         let other_key = [8_u8; 32];
-        assert!(decrypt_secret(&other_key, &ciphertext, &nonce).is_err());
+        assert!(decrypt_secret_with_version(&other_key, &ciphertext, &nonce, 2, 11).is_err());
+        assert!(decrypt_secret_with_version(&key, &ciphertext, &nonce, 2, 12).is_err());
+        assert!(decrypt_secret_with_version(&key, &ciphertext, &nonce, 1, 11).is_err());
     }
 
     #[test]

@@ -118,7 +118,7 @@ pub async fn fetch_live_dashboard_metrics(pool: &PgPool) -> Result<LiveDashboard
             LEFT JOIN LATERAL (
                 SELECT COALESCE(SUM(p.amount_refunded_cents), 0) AS refunded_cents
                 FROM payments p
-                WHERE p.order_id = orders.id AND p.status = 'Captured'
+                WHERE p.order_id = orders.id AND p.status IN ('Captured', 'Refunded')
             ) refunds ON TRUE
             WHERE orders.created_at >= bounds.yesterday_start
               AND orders.created_at < bounds.tomorrow_start

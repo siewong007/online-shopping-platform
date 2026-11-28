@@ -4,7 +4,7 @@ import { useI18n } from "../../i18n/LanguageContext";
 import { fetchProductDetail } from "../../modules/reviews/api/reviewsApi";
 import type { ProductReview } from "../../modules/reviews/types";
 import { ApiError } from "../../shared/api/http";
-import { buildProductJsonLd } from "../../shared/seo";
+import { buildProductJsonLd, serializeJsonLd } from "../../shared/seo";
 import type { Product, ProductDetailPayload, StorefrontPayload } from "../../types";
 
 import {
@@ -248,7 +248,7 @@ export function ProductDetailView({
             <a
               className="pdp-whatsapp"
               href="https://wa.me/60174056993"
-              rel="noopener"
+              rel="noopener noreferrer"
               target="_blank"
             >
               <i aria-hidden="true" />
@@ -432,7 +432,7 @@ export function ProductDetailView({
                 {stockState === "out" ? t("shop.product.stock.out") : t("shop.product.add")}
               </button>
             ) : (
-              <a className="pdp-add" href={whatsappHref} rel="noopener" target="_blank">
+              <a className="pdp-add" href={whatsappHref} rel="noopener noreferrer" target="_blank">
                 {t("shop.purchase.askPrice")}
               </a>
             )}
@@ -440,7 +440,7 @@ export function ProductDetailView({
           <a
             className={`pdp-whatsapp${stockState === "out" ? " pdp-whatsapp--lead" : ""}`}
             href={whatsappHref}
-            rel="noopener"
+            rel="noopener noreferrer"
             target="_blank"
           >
             <i aria-hidden="true" />
@@ -570,7 +570,7 @@ export function ProductDetailView({
                           aria-label={`${t("shop.purchase.askPrice")}: ${item.name}`}
                           className="shop-add-to-cart"
                           href={askPriceHref(item.name)}
-                          rel="noopener"
+                          rel="noopener noreferrer"
                           target="_blank"
                         >
                           {t("shop.purchase.askPrice")}
@@ -605,14 +605,14 @@ export function ProductDetailView({
               {stockState === "out" ? t("shop.product.stock.out") : t("shop.product.add")}
             </button>
           ) : (
-            <a className="pdp-add" href={whatsappHref} rel="noopener" target="_blank">
+            <a className="pdp-add" href={whatsappHref} rel="noopener noreferrer" target="_blank">
               {t("shop.purchase.askPrice")}
             </a>
           )}
         </div>
       ) : null}
       <script id="ekoway-product-jsonld" type="application/ld+json">
-        {JSON.stringify(buildProductJsonLd({ product, categoryName }))}
+        {serializeJsonLd(buildProductJsonLd({ product, categoryName }))}
       </script>
     </main>
   );

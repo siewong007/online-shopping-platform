@@ -93,6 +93,12 @@ pub async fn hitpay_webhook(
             .enqueue_payment_captured(&state.pool, order_id)
             .await;
     }
+    if let Some((order_id, refunded_cents)) = outcome.newly_refunded {
+        state
+            .emailer
+            .enqueue_refund_notice(&state.pool, order_id, refunded_cents)
+            .await;
+    }
     Ok("OK")
 }
 
@@ -121,7 +127,7 @@ pub async fn checkout_with_gateway(
         Some(&state.emailer),
     )
     .await
-    .map_err(error::map_admin_error)?;
+    .map_err(error::map_public_mutation_error)?;
 
     activation::record_authorized_checkout(&state.pool, &approval, checkout.order.id).await;
 
@@ -171,7 +177,13 @@ pub async fn senangpay_callback(
     let newly_captured_order_id =
         super::senangpay::process_callback(&state.pool, &config, &callback)
             .await
-            .map_err(error::map_admin_error)?;
+            .map_err(|callback_error| {
+                tracing::warn!(%callback_error, "senangPay callback rejected");
+                (
+                    StatusCode::BAD_REQUEST,
+                    "Payment callback rejected.".to_string(),
+                )
+            })?;
     if let Some(order_id) = newly_captured_order_id {
         state
             .emailer

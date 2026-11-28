@@ -118,6 +118,21 @@ fn parse_product_image_manifest_with_count(
             problems.push(format!("line {line_number}: {error}"));
             continue;
         }
+        if !source_page_url.is_empty() {
+            if source_page_url.len() > 2048 {
+                problems.push(format!("line {line_number}: source_page_url is too long"));
+                continue;
+            }
+            let valid_source = reqwest::Url::parse(&source_page_url)
+                .ok()
+                .is_some_and(|url| url.scheme() == "https" && url.host_str().is_some());
+            if !valid_source {
+                problems.push(format!(
+                    "line {line_number}: source_page_url must be a valid https URL"
+                ));
+                continue;
+            }
+        }
 
         let key = (item_code.clone(), uom.clone());
         if let Some(previous_url) = approved_by_key.insert(key, image_url.clone()) {
@@ -147,15 +162,66 @@ pub async fn import_product_image_manifest(
     dry_run: bool,
     changed_by: &str,
 ) -> Result<ProductImageImportReport> {
+    const MAX_IMPORT_ROWS: usize = 25_000;
     let owned_body = body.to_string();
-    let (approved_rows, rows_pending, rows_read, mut problems) =
+    let (mut approved_rows, rows_pending, rows_read, mut problems) =
         tokio::task::spawn_blocking(move || parse_product_image_manifest_with_count(&owned_body))
             .await
             .map_err(|error| anyhow!("Product image manifest parsing task failed: {error}"))??;
+    if rows_read > MAX_IMPORT_ROWS {
+        bail!("Product image manifest exceeds the {MAX_IMPORT_ROWS}-row limit per upload.");
+    }
+    approved_rows.sort_by(|a, b| {
+        a.item_code
+            .cmp(&b.item_code)
+            .then_with(|| a.uom.cmp(&b.uom))
+    });
     let approved_count = approved_rows.len();
     let mut products_matched = 0usize;
     let mut products_updated = 0usize;
     let mut products_unchanged = 0usize;
+
+    if dry_run {
+        for row in approved_rows {
+            let product = sqlx::query_as::<_, (i32, String)>(
+                r#"
+                SELECT id, image_url
+                FROM products
+                WHERE source_item_code = $1 AND source_uom = $2
+                "#,
+            )
+            .bind(&row.item_code)
+            .bind(&row.uom)
+            .fetch_optional(pool)
+            .await?;
+
+            let Some((_product_id, previous_image_url)) = product else {
+                problems.push(format!(
+                    "{} / {}: no matching imported product",
+                    row.item_code, row.uom
+                ));
+                continue;
+            };
+            products_matched += 1;
+            if previous_image_url == row.image_url {
+                products_unchanged += 1;
+            } else {
+                products_updated += 1;
+            }
+        }
+        problems.truncate(100);
+        return Ok(ProductImageImportReport {
+            dry_run,
+            rows_read,
+            rows_pending,
+            approved_rows: approved_count,
+            products_matched,
+            products_updated,
+            products_unchanged,
+            problems,
+        });
+    }
+
     let mut tx = pool.begin().await?;
 
     for row in approved_rows {
@@ -238,11 +304,7 @@ pub async fn import_product_image_manifest(
         .await?;
     }
 
-    if dry_run {
-        tx.rollback().await?;
-    } else {
-        tx.commit().await?;
-    }
+    tx.commit().await?;
     problems.truncate(100);
 
     Ok(ProductImageImportReport {

@@ -32,7 +32,8 @@ RUN useradd -m -u 1000 -s /usr/sbin/nologin appuser
 
 WORKDIR /app
 COPY --from=builder /app/target/release/online-shopping-api /app/online-shopping-api
-RUN chown -R appuser:appuser /app
+RUN chown root:root /app/online-shopping-api && \
+    chmod 0555 /app/online-shopping-api
 
 USER appuser
 

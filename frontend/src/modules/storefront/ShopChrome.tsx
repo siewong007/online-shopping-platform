@@ -189,7 +189,7 @@ export function ShopHeader({
           className="dept-whatsapp"
           href="https://wa.me/60174056993"
           target="_blank"
-          rel="noopener"
+          rel="noopener noreferrer"
         >
           <i aria-hidden="true" />
           {t("shop.whatsapp")}
@@ -283,7 +283,7 @@ export function ShopFooter({
           <h4>{t("shop.footer.contact")}</h4>
           <ul>
             <li>
-              <a href="https://wa.me/60174056993" target="_blank" rel="noopener">
+              <a href="https://wa.me/60174056993" target="_blank" rel="noopener noreferrer">
                 WhatsApp 017-405 6993
               </a>
             </li>

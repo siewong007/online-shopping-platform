@@ -36,6 +36,8 @@ export type GatewayReconciliationResult = {
   provider: string;
   status: string;
   changed: boolean;
+  newly_captured?: boolean;
+  newly_refunded_cents?: number;
 };
 
 export type RefundPaymentInput = {

@@ -21,7 +21,7 @@ Follow the [Quick Start](./README.md#quick-start) in `README.md` to start Postgr
 ## Coding Standards
 
 ### Rust (`backend/`)
-- Domain types live in `backend/src/models.rs`; database queries live under `backend/src/db/` (do not create `backend/src/db.rs`); HTTP handlers live under `backend/src/modules/` and stay thin.
+- Domain types live in `backend/src/models.rs`; database queries live under `backend/src/db/` (single files like `db/settings.rs` or cohesive directory modules like `db/{orders,payments,invoices}/`; do not create `backend/src/db.rs`); HTTP handlers live under `backend/src/modules/` and stay thin.
 - Use `anyhow::Result` internally and map errors to HTTP status codes at the controller boundary.
 - Keep `cargo fmt` and `cargo clippy --all-targets -- -D warnings` clean.
 
@@ -59,7 +59,7 @@ cd ..
 bash scripts/run-all-checks.sh
 ```
 
-Or use the root `Makefile` targets (`make format-check`, `make lint`, `make typecheck`, `make test`, `make build`).
+Or use the root `Makefile` targets (`make format-check`, `make lint`, `make typecheck`, `make test`, `make build`, `make audit`).
 
 If your change affects UI views, verify the rendered behavior in a live browser (`VITE_ENABLE_SHOP=true` / `VITE_ENABLE_ADMIN=true` in `frontend/.env` when testing gated storefront or admin flows) and include screenshots or test notes in the PR.
 

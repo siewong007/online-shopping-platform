@@ -1,6 +1,11 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]
+pub struct AdminMfaEnrollmentBeginInput {
+    pub current_password: String,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct AdminMfaEnrollmentConfirmInput {
     pub code: String,
 }

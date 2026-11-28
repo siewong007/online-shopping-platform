@@ -24,6 +24,7 @@ import {
   CARD_PAY_ENABLED,
   DELIVERY_CHECKOUT_ENABLED,
   isGenericPlaceholderImage,
+  isSafePaymentRedirectUrl,
   pickupWhatsAppHref,
   PURCHASE_ENABLED,
   WA_COUNTER
@@ -559,6 +560,9 @@ export function CartDrawer({
         turnstile.token
       );
       const redirectUrl = checkout.payment_url.trim();
+      if (redirectUrl && !isSafePaymentRedirectUrl(redirectUrl)) {
+        throw new Error("Invalid payment redirect URL.");
+      }
       if (redirectUrl) {
         try {
           rememberPendingPayment(window.sessionStorage, {
@@ -1267,7 +1271,12 @@ export function CartDrawer({
                   <p className="cart-feedback cart-feedback--subtle" role="status">
                     {t("shop.cartd.buyingPaused")}
                   </p>
-                  <a className="solid-button" href={WA_COUNTER} rel="noopener" target="_blank">
+                  <a
+                    className="solid-button"
+                    href={WA_COUNTER}
+                    rel="noopener noreferrer"
+                    target="_blank"
+                  >
                     {t("shop.cartd.sendWhatsapp")}
                   </a>
                 </>

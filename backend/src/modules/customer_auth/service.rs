@@ -15,8 +15,8 @@ use crate::{
     app_state::AppState,
     error::HttpError,
     security::{
-        generate_session_token, hash_password_async, is_valid_email, sha256_hex,
-        verify_password_or_dummy_async,
+        contains_control_chars, generate_session_token, hash_password_async, is_valid_email,
+        sha256_hex, verify_password_or_dummy_async,
     },
 };
 
@@ -34,13 +34,16 @@ const MIN_PASSWORD_LENGTH: usize = 8;
 const MAX_PASSWORD_LENGTH: usize = 128;
 const MAX_DISPLAY_NAME_CHARS: usize = 80;
 const MAX_CUSTOMER_LOGIN_FAILURES_15_MINUTES: i64 = 10;
+const MAX_CUSTOMER_LOGIN_FAILURES_PER_IP_15_MINUTES: i64 = 20;
 const MAX_PASSWORD_RESET_REQUESTS_15_MINUTES: i64 = 3;
 const INVALID_CREDENTIALS: &str = "Invalid email or password.";
 
 fn customer_email_lock(email_key: &str) -> Arc<AsyncMutex<()>> {
     static LOCKS: OnceLock<StdMutex<HashMap<String, Arc<AsyncMutex<()>>>>> = OnceLock::new();
     let map = LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
-    let mut guard = map.lock().expect("customer email lock map");
+    let mut guard = map
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if guard.len() > 2048 {
         guard.retain(|_, lock| Arc::strong_count(lock) > 1);
     }
@@ -83,6 +86,13 @@ pub async fn register(
         return Err((
             StatusCode::BAD_REQUEST,
             "Display name is required.".to_string(),
+        ));
+    }
+
+    if contains_control_chars(display_name) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Display name contains invalid characters.".to_string(),
         ));
     }
 
@@ -140,6 +150,7 @@ pub async fn login(
     pool: &PgPool,
     input: &CustomerLoginInput,
     user_agent: Option<&str>,
+    source_ip: &str,
 ) -> Result<CustomerAuthPayload, HttpError> {
     let email = input.email.trim();
     if email.is_empty()
@@ -156,10 +167,15 @@ pub async fn login(
     let _guard = lock.lock().await;
 
     let throttle_bucket = format!("login:{lower_email}");
-    let failures = repository::count_recent_customer_auth_throttles(pool, &throttle_bucket, 15)
-        .await
-        .map_err(map_customer_error)?;
-    if failures >= MAX_CUSTOMER_LOGIN_FAILURES_15_MINUTES {
+    let ip_throttle_bucket = format!("loginip:{source_ip}");
+    let (failures, ip_failures) = tokio::try_join!(
+        repository::count_recent_customer_auth_throttles(pool, &throttle_bucket, 15),
+        repository::count_recent_customer_auth_throttles(pool, &ip_throttle_bucket, 15),
+    )
+    .map_err(map_customer_error)?;
+    if failures >= MAX_CUSTOMER_LOGIN_FAILURES_15_MINUTES
+        || ip_failures >= MAX_CUSTOMER_LOGIN_FAILURES_PER_IP_15_MINUTES
+    {
         return Err((
             StatusCode::TOO_MANY_REQUESTS,
             "Too many failed sign-in attempts. Try again later.".to_string(),
@@ -178,6 +194,7 @@ pub async fn login(
         .map_err(map_customer_error)?;
     if !password_matches {
         let _ = repository::record_customer_auth_throttle(pool, &throttle_bucket).await;
+        let _ = repository::record_customer_auth_throttle(pool, &ip_throttle_bucket).await;
         return Err((StatusCode::UNAUTHORIZED, INVALID_CREDENTIALS.to_string()));
     }
 
@@ -286,6 +303,11 @@ pub async fn logout_other_sessions(
     .map_err(map_customer_error)
 }
 
+pub fn build_password_reset_url(frontend_origin: &str, raw_token: &str) -> String {
+    let origin = frontend_origin.trim_end_matches('/');
+    format!("{origin}/shop#reset_token={raw_token}")
+}
+
 pub async fn request_password_reset(
     state: &AppState,
     input: &CustomerPasswordResetRequestInput,
@@ -313,6 +335,10 @@ pub async fn request_password_reset(
         .await
         .map_err(map_customer_error)?;
 
+    if !state.emailer.is_enabled() {
+        return Ok(CustomerPasswordResetRequestPayload { accepted: true });
+    }
+
     if let Some(account) = repository::fetch_customer_account_by_email(&state.pool, email)
         .await
         .map_err(map_customer_error)?
@@ -322,8 +348,7 @@ pub async fn request_password_reset(
         repository::create_password_reset_token(&state.pool, account.id, &token_hash)
             .await
             .map_err(map_customer_error)?;
-        let origin = state.frontend_origin.trim_end_matches('/');
-        let reset_url = format!("{origin}/shop?reset_token={raw_token}");
+        let reset_url = build_password_reset_url(&state.frontend_origin, &raw_token);
         state
             .emailer
             .enqueue_password_reset(
@@ -501,6 +526,13 @@ impl OptionalFromRequestParts<AppState> for CustomerIdentity {
 }
 
 fn map_customer_error(error: anyhow::Error) -> HttpError {
+    if crate::security::is_argon2_busy_error(&error) {
+        tracing::warn!("customer auth throttled by Argon2 concurrency guard: {error:?}");
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Authentication service is temporarily busy. Please try again shortly.".to_string(),
+        );
+    }
     tracing::error!("customer auth failed: {error:?}");
     (
         StatusCode::INTERNAL_SERVER_ERROR,

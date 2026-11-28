@@ -12,7 +12,7 @@ use crate::{
     db,
     error::{self, HttpError},
     modules::{audit, auth::model::AdminIdentity},
-    security::{hash_password_async, verify_password_async},
+    security::{hash_admin_password_async, verify_admin_password_async},
 };
 
 use super::{
@@ -30,7 +30,9 @@ const MAX_ADMIN_PASSWORD_LENGTH: usize = 128;
 fn self_password_lock(user_id: i32) -> Arc<AsyncMutex<()>> {
     static LOCKS: OnceLock<StdMutex<HashMap<i32, Arc<AsyncMutex<()>>>>> = OnceLock::new();
     let map = LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
-    let mut guard = map.lock().expect("self password lock map");
+    let mut guard = map
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if guard.len() > 2048 {
         guard.retain(|_, lock| Arc::strong_count(lock) > 1);
     }
@@ -82,7 +84,7 @@ pub async fn create_user(
     ensure_can_manage_super_admin(pool, identity, None, Some(input.role_id)).await?;
     validate_admin_password(&input.password)?;
 
-    let password_hash = hash_password_async(input.password.clone())
+    let password_hash = hash_admin_password_async(input.password.clone())
         .await
         .map_err(error::map_admin_error)?;
 
@@ -190,7 +192,7 @@ pub async fn admin_reset_password(
         ));
     }
     validate_admin_password(&input.new_password)?;
-    let password_hash = hash_password_async(input.new_password.clone())
+    let password_hash = hash_admin_password_async(input.new_password.clone())
         .await
         .map_err(error::map_admin_error)?;
 
@@ -241,7 +243,7 @@ pub async fn change_own_password(
         })?;
 
     let current_ok = input.current_password.len() <= MAX_ADMIN_PASSWORD_LENGTH
-        && verify_password_async(
+        && verify_admin_password_async(
             input.current_password.clone(),
             credentials.password_hash.clone(),
         )
@@ -256,7 +258,7 @@ pub async fn change_own_password(
     }
 
     validate_admin_password(&input.new_password)?;
-    let password_hash = hash_password_async(input.new_password.clone())
+    let password_hash = hash_admin_password_async(input.new_password.clone())
         .await
         .map_err(error::map_admin_error)?;
 
@@ -264,7 +266,7 @@ pub async fn change_own_password(
         .await
         .map_err(error::map_admin_error)?;
 
-    let _ = db::clear_admin_login_failures(pool, &throttle_key).await;
+    let _ = db::clear_admin_login_failures(pool, &throttle_key, "self").await;
 
     audit::service::record_event(
         pool,

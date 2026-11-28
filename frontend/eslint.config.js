@@ -34,12 +34,11 @@ export default tseslint.config(
   { ignores: ["dist", "node_modules"] },
   {
     extends: [js.configs.recommended, ...tseslint.configs.recommended, eslintConfigPrettier],
-    files: ["**/*.{ts,tsx}"],
+    files: ["src/**/*.{ts,tsx}"],
     languageOptions: {
       ecmaVersion: 2022,
       globals: {
-        ...globals.browser,
-        ...globals.node
+        ...globals.browser
       }
     },
     plugins: {
@@ -55,6 +54,17 @@ export default tseslint.config(
           allowExportNames: ["useI18n", "htmlLangFor", "intlLocaleFor", "useNotifications", "useTurnstile"]
         }
       ]
+    }
+  },
+  {
+    extends: [js.configs.recommended, ...tseslint.configs.recommended, eslintConfigPrettier],
+    files: ["vite.config.ts", "tests/**/*.{ts,tsx}"],
+    languageOptions: {
+      ecmaVersion: 2022,
+      globals: {
+        ...globals.browser,
+        ...globals.node
+      }
     }
   }
 );

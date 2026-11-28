@@ -39,7 +39,12 @@ pub async fn login_verify(
     headers: HeaderMap,
     Json(input): Json<dto::AdminMfaLoginVerifyInput>,
 ) -> Result<Json<crate::models::AdminAuthPayload>, error::HttpError> {
-    let source_ip = client_ip::rate_limit_ip(&headers, peer, state.trust_proxy);
+    let source_ip = client_ip::rate_limit_ip_with_options(
+        &headers,
+        peer,
+        state.trust_proxy,
+        state.trust_cloudflare_header,
+    );
     mfa_service::complete_login(&state.pool, &state.mfa, &input, &source_ip)
         .await
         .map(Json)
@@ -48,7 +53,9 @@ pub async fn login_verify(
 pub async fn begin_enrollment(
     State(state): State<AppState>,
     identity: AdminIdentity,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    Json(input): Json<dto::AdminMfaEnrollmentBeginInput>,
 ) -> Result<Json<dto::AdminMfaEnrollmentStart>, error::HttpError> {
     if !state.mfa.is_enabled() {
         return Err((
@@ -57,9 +64,21 @@ pub async fn begin_enrollment(
         ));
     }
     let _bearer_token = service::bearer_token_from_headers(&headers)?;
-    mfa_service::begin_enrollment(&state.pool, &identity, &state.mfa)
-        .await
-        .map(Json)
+    let source_ip = client_ip::rate_limit_ip_with_options(
+        &headers,
+        peer,
+        state.trust_proxy,
+        state.trust_cloudflare_header,
+    );
+    mfa_service::begin_enrollment(
+        &state.pool,
+        &identity,
+        &state.mfa,
+        &input.current_password,
+        &source_ip,
+    )
+    .await
+    .map(Json)
 }
 
 pub async fn confirm_enrollment(
@@ -92,8 +111,8 @@ pub async fn disable_factor(
     headers: HeaderMap,
     Json(input): Json<dto::AdminMfaDisableInput>,
 ) -> Result<StatusCode, error::HttpError> {
-    let _bearer_token = service::bearer_token_from_headers(&headers)?;
-    mfa_service::disable_factor(&state.pool, &identity, &state.mfa, &input).await?;
+    let bearer_token = service::bearer_token_from_headers(&headers)?.to_string();
+    mfa_service::disable_factor(&state.pool, &identity, &state.mfa, &bearer_token, &input).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

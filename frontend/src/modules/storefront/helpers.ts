@@ -8,6 +8,22 @@ export const PURCHASE_ENABLED = import.meta.env.VITE_ENABLE_PURCHASE !== "false"
 export const CARD_PAY_ENABLED = import.meta.env.VITE_ENABLE_CARD_PAY === "true";
 export const WA_COUNTER = "https://wa.me/60174056993";
 
+export function isSafePaymentRedirectUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol === "https:") {
+      return true;
+    }
+    return (
+      Boolean(import.meta.env?.DEV) &&
+      parsed.protocol === "http:" &&
+      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function askPriceHref(productName: string): string {
   return `${WA_COUNTER}?text=${encodeURIComponent(
     `Hi Ekoway, I want to confirm today's price and stock for ${productName}.`

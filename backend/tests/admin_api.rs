@@ -99,12 +99,13 @@ async fn admin_login_locks_after_repeated_failures_even_with_correct_password(po
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
-    // The per-username cap follows the account, not the address: a fresh IP is refused too.
+    // Lockout is scoped to `(username, source_ip)` so an untrusted source IP cannot
+    // lock out the admin's legitimate workstation IP, while the offending IP stays blocked.
     let locked_status = login_attempt_with_ip(&app, "lock-admin", "secret123", "203.0.113.7").await;
     assert_eq!(locked_status, StatusCode::TOO_MANY_REQUESTS);
-    let locked_other_ip_status =
+    let other_ip_status =
         login_attempt_with_ip(&app, "lock-admin", "secret123", "198.51.100.9").await;
-    assert_eq!(locked_other_ip_status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(other_ip_status, StatusCode::OK);
 }
 
 #[sqlx::test]
@@ -118,27 +119,31 @@ async fn admin_login_success_forgives_accumulated_failures(pool: PgPool) {
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
-    // Two failures, then an honest sign-in...
+    // Two more failures from the same IP, then an honest sign-in from that IP...
     for _ in 0..2 {
         let status =
             login_attempt_with_ip(&app, "forgive-admin", "wrong-password", "203.0.113.7").await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
-    let token = common::login(app.clone(), "forgive-admin", "secret123").await;
-    assert_eq!(token.len(), 64);
+    let ok_status = login_attempt_with_ip(&app, "forgive-admin", "secret123", "203.0.113.7").await;
+    assert_eq!(ok_status, StatusCode::OK);
 
-    // ...clears the debt: without forgiveness these five attempts would trip the cap on the
-    // fourth (2 + 4 = 6 >= 5 at check time), so the fourth and fifth returning 401 prove it.
+    // ...clears the debt for that `(username, source_ip)`: without forgiveness these five
+    // attempts would trip the cap on the second (4 + 1 >= 5), so 401 across all five proves it.
     for _ in 0..5 {
         let status =
             login_attempt_with_ip(&app, "forgive-admin", "wrong-password", "203.0.113.7").await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
-    // With the budget spent again, even the correct password is refused until the window passes.
+    // With the budget spent again, that source IP is locked even with the valid password,
+    // whereas another IP can still authenticate.
     let locked_status =
-        login_attempt_with_ip(&app, "forgive-admin", "secret123", "198.51.100.9").await;
+        login_attempt_with_ip(&app, "forgive-admin", "secret123", "203.0.113.7").await;
     assert_eq!(locked_status, StatusCode::TOO_MANY_REQUESTS);
+    let fresh_ip_status =
+        login_attempt_with_ip(&app, "forgive-admin", "secret123", "198.51.100.9").await;
+    assert_eq!(fresh_ip_status, StatusCode::OK);
 }
 
 #[sqlx::test]
@@ -1122,11 +1127,10 @@ async fn public_customer_lookup_scopes_orders_by_email_case_insensitively(pool: 
     let (lookup_status, lookup_body) =
         lookup_customer(&app, "casecustomer@example.com", matching_order_id, None).await;
     assert_eq!(lookup_status, StatusCode::OK, "{lookup_body}");
-    assert_eq!(
-        lookup_body["profile"]["customer_email"],
-        "casecustomer@example.com"
+    assert!(
+        lookup_body["profile"].is_null(),
+        "unauthenticated lookup must omit loyalty profile PII: {lookup_body}"
     );
-    assert_eq!(lookup_body["profile"]["membership_tier"], "Silver");
 
     let orders = lookup_body["orders"]
         .as_array()
@@ -1257,8 +1261,7 @@ async fn public_customer_lookup_returns_only_the_ownership_proving_order(pool: P
         created_order_ids.push(order_id);
     }
 
-    // Guest lookup must hide profile points/lifetime spend while the order is unpaid,
-    // and reveal them once the order is paid.
+    // Guest lookup must always hide loyalty profile PII even once paid.
     let (unpaid_status, unpaid_body) =
         lookup_customer(&app, "limit-buyer@example.com", created_order_ids[0], None).await;
     assert_eq!(unpaid_status, StatusCode::OK, "{unpaid_body}");
@@ -1272,11 +1275,11 @@ async fn public_customer_lookup_returns_only_the_ownership_proving_order(pool: P
 
     // Use the oldest order to prove that ownership verification checks all of a customer's
     // orders, not just recent ones. The response must then contain exactly the order the
-    // (email, order id) pair proved — never the rest of the email's history.
+    // (email, order id) pair proved — never the rest of the email's history, and still no profile PII.
     let (status, body) =
         lookup_customer(&app, "limit-buyer@example.com", created_order_ids[0], None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["profile"]["total_orders"], 22);
+    assert!(body["profile"].is_null(), "{body}");
 
     let orders = body["orders"].as_array().expect("orders array");
     assert_eq!(orders.len(), 1);
@@ -1566,6 +1569,7 @@ async fn audit_events_require_permission_and_record_mutations(pool: PgPool) {
     .await
     .expect("role should be created");
     common::create_admin(&pool, "Auditless", "audit-no-access", "secret123").await;
+    common::create_admin(&pool, "Catalog Specialist", "audit-catalog", "secret123").await;
 
     let app = common::app(pool.clone());
 
@@ -1579,6 +1583,17 @@ async fn audit_events_require_permission_and_record_mutations(pool: PgPool) {
     )
     .await;
     assert_eq!(forbidden_status, StatusCode::FORBIDDEN);
+
+    let catalog_token = common::login(app.clone(), "audit-catalog", "secret123").await;
+    let (catalog_forbidden_status, _) = common::request(
+        app.clone(),
+        Method::GET,
+        "/api/admin/audit-events",
+        Some(&catalog_token),
+        None,
+    )
+    .await;
+    assert_eq!(catalog_forbidden_status, StatusCode::FORBIDDEN);
 
     let super_token = common::login(app.clone(), "audit-admin", "secret123").await;
 
@@ -1966,4 +1981,86 @@ async fn admin_orders_record_channel_and_support_server_search(pool: PgPool) {
     let web_items = web_search_body["items"].as_array().expect("items array");
     assert_eq!(web_items.len(), 1);
     assert_eq!(web_items[0]["channel"], "web");
+}
+
+#[sqlx::test]
+async fn admin_session_idle_expiry_and_role_change_revoke_active_sessions(pool: PgPool) {
+    common::create_admin(&pool, "Super Admin", "session-super", "secret123").await;
+    common::create_admin(&pool, "Catalog Specialist", "session-staff", "secret123").await;
+    let app = common::app(pool.clone());
+
+    let super_token = common::login(app.clone(), "session-super", "secret123").await;
+    let staff_token_1 = common::login(app.clone(), "session-staff", "secret123").await;
+
+    let (ok_status, ok_body) = common::request(
+        app.clone(),
+        Method::GET,
+        "/api/admin/me",
+        Some(&staff_token_1),
+        None,
+    )
+    .await;
+    assert_eq!(ok_status, StatusCode::OK, "{ok_body}");
+    let staff_id = ok_body["user"]["id"].as_i64().expect("staff user id");
+
+    // Idle expiry: moving `last_seen_at` more than 2 hours in the past invalidates the token.
+    let staff_hash_1 = online_shopping_api::security::sha256_hex(staff_token_1.as_bytes());
+    sqlx::query(
+        "UPDATE admin_sessions SET last_seen_at = now() - interval '3 hours' WHERE token = $1",
+    )
+    .bind(&staff_hash_1)
+    .execute(&pool)
+    .await
+    .expect("backdate session last_seen_at");
+
+    let (expired_status, _) = common::request(
+        app.clone(),
+        Method::GET,
+        "/api/admin/me",
+        Some(&staff_token_1),
+        None,
+    )
+    .await;
+    assert_eq!(expired_status, StatusCode::UNAUTHORIZED);
+
+    // Role change revokes active sessions belonging to the modified user.
+    let staff_token_2 = common::login(app.clone(), "session-staff", "secret123").await;
+    let (active_status, _) = common::request(
+        app.clone(),
+        Method::GET,
+        "/api/admin/me",
+        Some(&staff_token_2),
+        None,
+    )
+    .await;
+    assert_eq!(active_status, StatusCode::OK);
+
+    let new_role_id =
+        sqlx::query_scalar::<_, i32>("SELECT id FROM roles WHERE name = 'Fulfillment Lead'")
+            .fetch_one(&pool)
+            .await
+            .expect("Fulfillment Lead role");
+
+    let (role_update_status, role_update_body) = common::request(
+        app.clone(),
+        Method::PUT,
+        &format!("/api/admin/users/{staff_id}"),
+        Some(&super_token),
+        Some(json!({
+            "display_name": "session-staff",
+            "role_id": new_role_id
+        })),
+    )
+    .await;
+    assert_eq!(role_update_status, StatusCode::OK, "{role_update_body}");
+
+    let (revoked_status, _) = common::request(
+        app,
+        Method::GET,
+        "/api/admin/me",
+        Some(&staff_token_2),
+        None,
+    )
+    .await;
+    assert_eq!(revoked_status, StatusCode::UNAUTHORIZED);
 }

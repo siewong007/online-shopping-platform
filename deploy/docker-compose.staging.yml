@@ -74,6 +74,7 @@ services:
       APP_PORT: "4000"
       APP_ENV: "production"
       DATABASE_URL: "postgres://shop_admin:${POSTGRES_PASSWORD}@postgres:5432/online_shopping"
+      DATABASE_MAX_CONNECTIONS: "12"
       ADMIN_SEED_PASSWORD: "${ADMIN_SEED_PASSWORD:?ADMIN_SEED_PASSWORD is required}"
       FRONTEND_ORIGIN: "https://staging.ekowayhardware.com"
       PUBLIC_SITE_ORIGIN: "${PUBLIC_SITE_ORIGIN:-https://staging.ekowayhardware.com}"
@@ -94,7 +95,7 @@ services:
       # same defaults the backend applies when unset (true / 120).
       SMTP_HOST: "${SMTP_HOST:-}"
       SMTP_PORT: "${SMTP_PORT:-587}"
-      SMTP_USERNAME:
+      SMTP_USERNAME: "${SMTP_USERNAME:-}"
       SMTP_FROM_ADDRESS: "${SMTP_FROM_ADDRESS:-}"
       SMTP_PASSWORD: "${SMTP_PASSWORD:-}"
       MFA_ENCRYPTION_KEY: "${MFA_ENCRYPTION_KEY:-}"
@@ -102,6 +103,7 @@ services:
       # Cloudflare Turnstile secret from secrets.env; blank keeps the bot gate fail-open.
       TURNSTILE_SECRET_KEY: "${TURNSTILE_SECRET_KEY:-}"
       TRUST_PROXY: "${TRUST_PROXY:-true}"
+      TRUST_CLOUDFLARE_HEADER: "${TRUST_CLOUDFLARE_HEADER:-false}"
       RATE_LIMIT_PER_MINUTE: "${RATE_LIMIT_PER_MINUTE:-120}"
       RUST_LOG: warn
     depends_on:
@@ -116,6 +118,8 @@ services:
     mem_limit: 96m
     cpus: 0.35
     pids_limit: 256
+    cap_drop:
+      - ALL
     security_opt:
       - no-new-privileges:true
     stop_grace_period: 20s
@@ -143,6 +147,10 @@ services:
     mem_limit: 32m
     cpus: 0.10
     pids_limit: 128
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
     security_opt:
       - no-new-privileges:true
     stop_grace_period: 10s

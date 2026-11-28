@@ -30,6 +30,7 @@
 # Safe to run manually as root:
 #   /opt/online-shopping/backup.sh
 set -Eeuo pipefail
+umask 077
 
 readonly APP_DIR="${BACKUP_APP_DIR:-/opt/online-shopping}"
 readonly BACKUP_CONFIG_FILE="${BACKUP_CONFIG_FILE:-$APP_DIR/backup.env}"
@@ -84,6 +85,7 @@ json_str() {
   if [[ -z "$value" ]]; then
     printf 'null'
   else
+    value="${value//\\/\\\\}"
     value="${value//\"/\\\"}"
     printf '"%s"' "$value"
   fi
@@ -205,6 +207,8 @@ validate_config() {
   # Destination scope guard: a malformed or empty path must never let rclone act outside the
   # configured backup prefix. Deletion is additionally limited to exact objects that a listing
   # under this path returned, so the scope cannot widen at delete time.
+  [[ "$BACKUP_RCLONE_REMOTE" =~ ^[A-Za-z0-9_.-]+$ ]] \
+    || fail "config" "BACKUP_RCLONE_REMOTE must contain only [A-Za-z0-9_.-] (got: $BACKUP_RCLONE_REMOTE)"
   case "$BACKUP_RCLONE_PATH" in
     ""|"/")        fail "config" "BACKUP_RCLONE_PATH must be a non-empty, non-root destination path" ;;
     *" "*|*$'\t'*) fail "config" "BACKUP_RCLONE_PATH must not contain whitespace" ;;

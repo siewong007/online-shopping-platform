@@ -60,19 +60,51 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           CANDIDATE_SHA: ${{ github.event.workflow_run.head_sha }}
           DISPATCH_SHA: ${{ inputs.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           latest_sha=$(git ls-remote --exit-code \
-            "https://github.com/$GITHUB_REPOSITORY.git" refs/heads/master | awk '{print $1}')
+            "https://x-access-token:${GITHUB_TOKEN}@github.com/$GITHUB_REPOSITORY.git" \
+            refs/heads/master | awk '{print $1}')
           [[ "$latest_sha" =~ ^[0-9a-f]{40}$ ]]
 
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            if [[ -n "${DISPATCH_SHA:-}" ]]; then
-              [[ "$DISPATCH_SHA" =~ ^[0-9a-f]{40}$ ]]
-              printf 'sha=%s\n' "$DISPATCH_SHA" >> "$GITHUB_OUTPUT"
-            else
-              printf 'sha=%s\n' "$latest_sha" >> "$GITHUB_OUTPUT"
-            fi
+            target_sha="${DISPATCH_SHA:-$latest_sha}"
+            [[ "$target_sha" =~ ^[0-9a-f]{40}$ ]]
+            TARGET_SHA="$target_sha" LATEST_SHA="$latest_sha" python3 - <<'PY'
+          import json, os, sys, urllib.request
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          token = os.environ["GITHUB_TOKEN"]
+          target = os.environ["TARGET_SHA"]
+          latest = os.environ["LATEST_SHA"]
+          headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+          }
+
+          def fetch(url):
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          if target != latest:
+              cmp_data = fetch(f"https://api.github.com/repos/{repo}/compare/{target}...{latest}")
+              if cmp_data.get("status") not in ("identical", "ahead"):
+                  print(f"Refusing {target}: not reachable from master ({cmp_data.get('status')}).", file=sys.stderr)
+                  sys.exit(1)
+
+          runs = fetch(f"https://api.github.com/repos/{repo}/actions/runs?head_sha={target}&status=completed&per_page=100")
+          passed_ci = any(
+              r.get("name") == "CI" and r.get("conclusion") == "success"
+              for r in runs.get("workflow_runs", [])
+          )
+          if not passed_ci:
+              print(f"Refusing {target}: no passing CI workflow run found for this commit.", file=sys.stderr)
+              sys.exit(1)
+          PY
+            printf 'sha=%s\n' "$target_sha" >> "$GITHUB_OUTPUT"
             printf 'deploy=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -98,7 +130,7 @@ jobs:
 
     steps:
       - name: Check out the selected commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.DEPLOY_SHA }}
           persist-credentials: false
@@ -111,7 +143,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$DEPLOY_SHA"
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Build linux/amd64 application images
         shell: bash
@@ -120,8 +152,8 @@ jobs:
           docker buildx build \
             --platform linux/amd64 \
             --pull \
-            --cache-from type=gha \
-            --cache-to type=gha,mode=max \
+            --cache-from type=gha,scope=staging-backend \
+            --cache-to type=gha,scope=staging-backend,mode=max \
             --load \
             --label "org.opencontainers.image.revision=$DEPLOY_SHA" \
             --tag "online-shopping-staging-backend:$DEPLOY_SHA" \
@@ -130,8 +162,8 @@ jobs:
           docker buildx build \
             --platform linux/amd64 \
             --pull \
-            --cache-from type=gha \
-            --cache-to type=gha,mode=max \
+            --cache-from type=gha,scope=staging-frontend \
+            --cache-to type=gha,scope=staging-frontend,mode=max \
             --load \
             --build-arg VITE_API_URL= \
             --build-arg VITE_ENABLE_SHOP=false \
@@ -233,9 +265,9 @@ jobs:
             echo "Low disk space detected (required >= ${required_bytes} bytes); pruning stale VPS artifacts..."
             df -h / /tmp /opt || true
 
-            find /tmp -maxdepth 1 -type f \( -name 'online-shopping-*.tar.gz' -o -name 'online-shopping-*.tar.gz.part' -o -name 'online-shopping-staging-*.tar.gz' -o -name 'online-shopping-staging-*.tar.gz.part' \) -mmin +60 -delete 2>/dev/null || true
+            find /tmp -maxdepth 1 -type f \( -name 'online-shopping-staging-*.tar.gz' -o -name 'online-shopping-staging-*.tar.gz.part' \) -mmin +60 -delete 2>/dev/null || true
 
-            for app_dir in /opt/online-shopping /opt/online-shopping-staging; do
+            for app_dir in /opt/online-shopping-staging; do
               [ -d "$app_dir/releases" ] || continue
               find "$app_dir/releases" -maxdepth 1 -mindepth 1 -type d -name '*.incoming' -mmin +60 -exec rm -rf -- {} + 2>/dev/null || true
               current_tag=""
@@ -256,7 +288,6 @@ jobs:
 
             docker builder prune -af || true
             docker image prune -f || true
-            docker image prune -af --filter "until=24h" || true
             journalctl --vacuum-size=200M || true
             apt-get clean || true
 
@@ -295,11 +326,14 @@ jobs:
 
       - name: Deploy staging and wait for health checks
         shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [[ "${{ github.event_name }}" != "workflow_dispatch" ]]; then
             latest_sha=$(git ls-remote --exit-code \
-              "https://github.com/$GITHUB_REPOSITORY.git" refs/heads/master | awk '{print $1}')
+              "https://x-access-token:${GITHUB_TOKEN}@github.com/$GITHUB_REPOSITORY.git" \
+              refs/heads/master | awk '{print $1}')
             [[ "$latest_sha" =~ ^[0-9a-f]{40}$ ]]
             if [[ "$DEPLOY_SHA" != "$latest_sha" ]]; then
               echo "Refusing stale staging deployment $DEPLOY_SHA; master is now $latest_sha." >&2

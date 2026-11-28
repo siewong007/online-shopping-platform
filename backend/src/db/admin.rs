@@ -165,7 +165,7 @@ pub async fn insert_admin_session(pool: &PgPool, admin_user_id: i32, token: &str
     sqlx::query(
         r#"
         INSERT INTO admin_sessions (token, admin_user_id, expires_at)
-        VALUES ($1, $2, now() + interval '7 days')
+        VALUES ($1, $2, now() + interval '24 hours')
         "#,
     )
     .bind(token_hash)
@@ -196,14 +196,15 @@ pub async fn authenticate_admin_session(
     token: &str,
 ) -> Result<Option<AdminIdentity>> {
     let token_hash = sha256_hex(token.as_bytes());
-    sqlx::query_as::<_, AdminIdentity>(
+    let row = sqlx::query_as::<_, (i32, String, String, i32, String, bool, bool)>(
         r#"
         SELECT admin_users.id AS user_id,
                admin_users.username,
                admin_users.display_name,
                admin_users.role_id,
                roles.name AS role_name,
-               roles.is_super_admin
+               roles.is_super_admin,
+               (admin_sessions.last_seen_at < now() - interval '5 minutes') AS needs_touch
         FROM admin_sessions
         JOIN admin_users ON admin_users.id = admin_sessions.admin_user_id
         JOIN roles ON roles.id = admin_users.role_id
@@ -212,14 +213,45 @@ pub async fn authenticate_admin_session(
               AND admin_mfa_factors.disabled_at IS NULL
         WHERE admin_sessions.token = $1
           AND admin_sessions.expires_at > now()
+          AND admin_sessions.last_seen_at > now() - interval '2 hours'
           AND admin_users.is_active = TRUE
           AND (admin_mfa_factors.admin_user_id IS NULL OR admin_sessions.mfa_verified_at IS NOT NULL)
         "#,
     )
-    .bind(token_hash)
+    .bind(&token_hash)
     .fetch_optional(pool)
-    .await
-    .map_err(Into::into)
+    .await?;
+
+    let Some((user_id, username, display_name, role_id, role_name, is_super_admin, needs_touch)) =
+        row
+    else {
+        return Ok(None);
+    };
+
+    if needs_touch
+        && let Err(error) = sqlx::query(
+            r#"
+            UPDATE admin_sessions
+            SET last_seen_at = now()
+            WHERE token = $1
+              AND last_seen_at < now() - interval '5 minutes'
+            "#,
+        )
+        .bind(&token_hash)
+        .execute(pool)
+        .await
+    {
+        tracing::warn!(%error, user_id, "failed to update admin session last_seen_at");
+    }
+
+    Ok(Some(AdminIdentity {
+        user_id,
+        username,
+        display_name,
+        role_id,
+        role_name,
+        is_super_admin,
+    }))
 }
 
 pub async fn fetch_admin_users(pool: &PgPool) -> Result<Vec<AdminUser>> {
@@ -333,6 +365,13 @@ pub async fn update_admin_user_profile(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| anyhow!("Admin user not found."))?;
+
+    if role_id != target_role_id {
+        sqlx::query("DELETE FROM admin_sessions WHERE admin_user_id = $1")
+            .bind(admin_user_id)
+            .execute(&mut *tx)
+            .await?;
+    }
 
     tx.commit().await?;
     Ok(user)
@@ -580,6 +619,7 @@ pub async fn delete_expired_admin_sessions(pool: &PgPool) -> Result<()> {
         r#"
         DELETE FROM admin_sessions
         WHERE expires_at <= now()
+           OR last_seen_at <= now() - interval '2 hours'
         "#,
     )
     .execute(pool)
@@ -589,8 +629,8 @@ pub async fn delete_expired_admin_sessions(pool: &PgPool) -> Result<()> {
 }
 
 /// Records one failed sign-in and prunes stale rows, so the throttle ledger stays bounded.
-/// Failures are keyed on the submitted username whether or not it belongs to a real account:
-/// guessing credentials against unknown usernames is exactly what the cap exists to slow down.
+/// Failures are keyed on the submitted (username, source_ip) pair plus overall source IP so
+/// targeted brute force is throttled without enabling global account-lockout DoS against admins.
 pub async fn record_admin_login_failure(
     pool: &PgPool,
     username: &str,
@@ -614,23 +654,26 @@ pub async fn record_admin_login_failure(
     Ok(())
 }
 
-/// Returns (failures for this username, failures from this source ip) inside the throttle window.
+/// Returns (failures for this (username, source_ip), failures from this source_ip) inside the
+/// 15-minute throttle window.
 pub async fn count_recent_admin_login_failures(
     pool: &PgPool,
     username: &str,
     source_ip: &str,
 ) -> Result<(i64, i64)> {
     let normalized_username = username.trim().to_lowercase();
-    let by_username_fut = async {
+    let by_username_ip_fut = async {
         sqlx::query_scalar::<_, i64>(
             r#"
             SELECT COUNT(*)
             FROM admin_login_failures
             WHERE username = $1
+              AND source_ip = $2
               AND attempted_at > now() - interval '15 minutes'
             "#,
         )
         .bind(normalized_username)
+        .bind(source_ip)
         .fetch_one(pool)
         .await
         .map_err(anyhow::Error::from)
@@ -651,19 +694,25 @@ pub async fn count_recent_admin_login_failures(
         .map_err(anyhow::Error::from)
     };
 
-    tokio::try_join!(by_username_fut, by_ip_fut)
+    tokio::try_join!(by_username_ip_fut, by_ip_fut)
 }
 
-/// A successful sign-in proves the credentials are back in honest hands, so the account's
-/// failure debt is forgiven rather than left to age out of the window.
-pub async fn clear_admin_login_failures(pool: &PgPool, username: &str) -> Result<()> {
+/// A successful sign-in proves the credentials are back in honest hands from this address, so
+/// its failure debt is forgiven rather than left to age out of the window.
+pub async fn clear_admin_login_failures(
+    pool: &PgPool,
+    username: &str,
+    source_ip: &str,
+) -> Result<()> {
     sqlx::query(
         r#"
         DELETE FROM admin_login_failures
         WHERE username = $1
+          AND source_ip = $2
         "#,
     )
     .bind(username.trim().to_lowercase())
+    .bind(source_ip)
     .execute(pool)
     .await?;
 

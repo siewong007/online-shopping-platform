@@ -47,6 +47,7 @@ A change is not complete until the applicable gates pass in this session:
 
 - **Backend**: `cd backend && cargo fmt --check && cargo clippy --all-targets -- -D warnings && DATABASE_URL=postgres://project_depot:project_depot@localhost:5433/project_depot cargo test`
 - **Frontend**: `cd frontend && bun run format:check && bun run lint && bun run typecheck && bun run test && bun run build`
+- **Dependency audit**: `make audit` (`cargo audit --ignore RUSTSEC-2026-0459 --ignore RUSTSEC-2023-0071` and `cd frontend && bun audit --audit-level=high`)
 - **Shell / backup guardrails**: `bash scripts/run-all-checks.sh` (`systemd-analyze verify` requires Linux; on macOS run `bash -n`, `shellcheck`, and the `scripts/test-*.sh` suites)
 - **UI changes**: exercise the affected flow in a real browser — type-checking alone never proves UI behavior.
 
@@ -54,13 +55,14 @@ A change is not complete until the applicable gates pass in this session:
 
 ### Rust (`backend/`)
 - Domain types live in `backend/src/models.rs`.
-- Database access lives under `backend/src/db/` (one file per area, e.g. `db/invoices.rs`, `db/settings.rs`) — never create `backend/src/db.rs`.
+- Database access lives under `backend/src/db/` (one file or cohesive directory module per area, e.g. `db/orders/`, `db/payments/`, `db/invoices/`, `db/settings.rs`) — never create `backend/src/db.rs`.
 - HTTP wiring lives in `backend/src/routes.rs` with thin handlers under `backend/src/modules/`.
 - Use `anyhow::Result` internally; map to typed HTTP status errors at the controller boundary. Avoid `.unwrap()` on fallible paths.
 
 ### React / TypeScript (`frontend/`)
 - Functional components and hooks only.
 - Keep `.tsx` files limited to React component exports (`eslint-plugin-react-refresh` / `--max-warnings 0`); put shared helpers and constants in `.ts` files.
+- Keep admin console state and mutations isolated in `frontend/src/app/AdminShell.tsx`, lazy-loaded from `frontend/src/App.tsx` only when `VITE_ENABLE_ADMIN=true` and `/admin` is active.
 - Shared types live in `frontend/src/types.ts`; API client exports in `frontend/src/lib/api.ts` and `modules/*/api/*.ts`.
 - Preserve offline fallback data (`frontend/src/data/fallback.ts`, `storefrontFallback.ts`) — the storefront must render if the API is unreachable.
 - Tailwind is **not** installed; styling lives in `frontend/src/styles.css` and module CSS files. Do not introduce a CSS framework without asking.

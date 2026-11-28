@@ -152,6 +152,27 @@ export function applyRouteSeo(meta: RouteSeoMetadata): void {
   canonical.href = meta.canonicalUrl;
 }
 
+function safeProductImageUrl(rawImageUrl: string): string | null {
+  try {
+    const parsed = new URL(rawImageUrl.trim(), SITE_ORIGIN);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function serializeJsonLd(data: unknown): string {
+  return JSON.stringify(data)
+    .replaceAll("<", "\\u003c")
+    .replaceAll(">", "\\u003e")
+    .replaceAll("&", "\\u0026")
+    .replaceAll("\u2028", "\\u2028")
+    .replaceAll("\u2029", "\\u2029");
+}
+
 export function buildProductJsonLd({
   product,
   categoryName
@@ -182,10 +203,10 @@ export function buildProductJsonLd({
   };
 
   if (product.image_url && !isGenericPlaceholderImage(product.image_url)) {
-    const resolvedImageUrl = product.image_url.startsWith("http")
-      ? product.image_url
-      : new URL(product.image_url, SITE_ORIGIN).toString();
-    productEntity.image = [resolvedImageUrl];
+    const resolvedImageUrl = safeProductImageUrl(product.image_url);
+    if (resolvedImageUrl) {
+      productEntity.image = [resolvedImageUrl];
+    }
   }
 
   if (product.review_count > 0 && product.avg_rating != null) {

@@ -166,6 +166,7 @@ pub async fn process_callback(
         status,
         transaction_id,
         callback.message.trim(),
+        callback.hash.trim(),
     )
     .await
 }

@@ -775,7 +775,7 @@ export function SupportInboxPanel({ canUpdate, currentAdminUserId }: SupportInbo
                 <div>
                   <p className="eyebrow">Guest conversation</p>
                   <h4>{selectedConversation.guest_name}</h4>
-                  <a href={`mailto:${selectedConversation.guest_email}`}>
+                  <a href={`mailto:${encodeURIComponent(selectedConversation.guest_email)}`}>
                     {selectedConversation.guest_email}
                   </a>
                   <p>

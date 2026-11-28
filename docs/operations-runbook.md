@@ -174,18 +174,28 @@ When `online-shopping-db` does not exist yet on a replacement host, `restore.sh`
 
 ---
 
-## 2. PostgreSQL Cluster Upgrade Runbook (`19beta1` → Newer Catalog Version)
+## 2. PostgreSQL Cluster Upgrade Runbook (`19beta1` → Newer Catalog Version or PG 18 GA)
 
-Same-major PostgreSQL beta releases can change `CATALOG_VERSION_NO` (for example `19beta1` `202605131` → `19beta3` `202607272`). When that happens, PostgreSQL refuses to mount the existing data directory (`FATAL: database files are incompatible with server`). Moving across a catalog-version boundary requires **dump → fresh cluster → restore**, automated by `scripts/upgrade-postgres-cluster.sh` and `.github/workflows/pg-upgrade.yml`.
+Same-major PostgreSQL beta releases can change `CATALOG_VERSION_NO` (for example `19beta1` `202605131` → `19beta3` `202607272`), and moving to the stable GA release (`18`) likewise crosses an on-disk catalog boundary. When that happens, PostgreSQL refuses to mount the existing data directory (`FATAL: database files are incompatible with server`). Moving across any major/catalog-version boundary requires **dump → fresh cluster → restore**, automated by `scripts/upgrade-postgres-cluster.sh` and `.github/workflows/pg-upgrade.yml`.
+
+### PostgreSQL 18 GA Migration Readiness (Current Pin: `postgres:19beta1`)
+
+Production, staging, CI, and local development currently keep `postgres:19beta1` pinned intentionally. Because PostgreSQL 19 is pre-GA beta software, plan the convergence to **PostgreSQL 18 GA** (`postgres:18` or `postgres:18.x`) during a maintenance window rather than remaining permanently on a beta engine:
+
+1. **Before switching**: keep all migrations purely standard PostgreSQL SQL/PLpgSQL compatible with PG 18+ (no PG 19-only syntax).
+2. **Backup/dump invariant**: `upgrade-postgres-cluster.sh` acquires `backup.lock`, pre-pulls the target engine, **stops `frontend` and `backend` before taking `pg_dump -Fc`** so no writes slip in between dump and volume swap, and keeps an `age`-encrypted copy of the pre-upgrade dump alongside the raw tarball snapshot (`chmod 0700` staging directory, rolled back cleanly if dump fails).
+3. **Executing the cutover**: dispatch `.github/workflows/pg-upgrade.yml` (which updates both `deploy/docker-compose.prod.yml` and `deploy/docker-compose.staging.yml`, plus CI and local pins) with target tag e.g. `18` after a clean staging proof and off-server backup verification.
+4. **Admin session & deploy cadence**: admin Bearer sessions now enforce a `2h` idle timeout (`admin_sessions.last_seen_at`) and `24h` maximum lifetime; production deploys in `.github/workflows/deploy.yml` chain automatically after `Deploy staging` succeeds on `master`.
 
 ### What `scripts/upgrade-postgres-cluster.sh` does
 
 1. **Preflight** (read-only with `DRY_RUN=1`): checks root, layout, healthy containers, distinct tags, and ≥ 512 MB free disk.
-2. **Consistent dump**: `pg_dump -Fc` of `online_shopping`, verified with `pg_restore -l` (must contain `TABLE DATA`), stored at `/opt/online-shopping/pg-upgrade-<ts>/db.dump`.
-3. **Volume snapshot**: stops frontend/backend/postgres and writes a rollback tar archive (`/opt/online-shopping/pgdata-<oldtag>-<ts>.tar.gz`).
-4. **Engine flip & fresh initdb**: updates the tag in the live `docker-compose.prod.yml` (keeping `.bak-<ts>`), drops the old volume, and starts the new engine (roles/passwords come from compose env).
-5. **Restore & verify**: runs `pg_restore --exit-on-error` + `ANALYZE`, starts the stack, and gates on container healthchecks plus loopback `/api/health`.
-6. **Auto-rollback**: any failure after step 4 restores `.bak-<ts>`, recreates the old volume from the tar snapshot, and restarts the old engine.
+2. **Lock & pre-pull**: acquires the shared `backup.lock` and pre-pulls the target Postgres image before stopping traffic.
+3. **Quiesced dump**: stops `frontend` and `backend` BEFORE running `pg_dump -Fc` of `online_shopping`, verifies with `pg_restore -l` (must contain `TABLE DATA`), writes an `age`-encrypted archival copy when configured, and rolls back to starting the app stack if dump fails.
+4. **Volume snapshot**: stops Postgres and writes a rollback tar archive (`/opt/online-shopping/pgdata-<oldtag>-<ts>.tar.gz`).
+5. **Engine flip & fresh initdb**: updates the tag in the live `docker-compose.prod.yml` (keeping `.bak-<ts>`), drops the old volume, and starts the new engine (roles/passwords come from compose env).
+6. **Restore & verify**: runs `pg_restore --exit-on-error` + `ANALYZE`, starts the stack, and gates on container healthchecks plus loopback `/api/health`.
+7. **Auto-rollback**: any failure after step 5 restores `.bak-<ts>`, recreates the old volume from the tar snapshot, and restarts the old engine.
 
 ### Window procedure
 

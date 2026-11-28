@@ -158,7 +158,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: master
 
@@ -173,7 +173,8 @@ jobs:
           tag_re='^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
           [[ "$FROM_TAG" =~ $tag_re && "$TARGET_TAG" =~ $tag_re ]] \
             || { echo "Invalid Postgres tag inputs" >&2; exit 1; }
-          files="deploy/deploy.sh deploy/docker-compose.prod.yml \
+          files="deploy/deploy.sh deploy/deploy-staging.sh \
+            deploy/docker-compose.prod.yml deploy/docker-compose.staging.yml \
             docker-compose.yml \
             .github/workflows/ci.yml .github/workflows/pg-upgrade.yml \
             scripts/test-restore-atomicity.sh scripts/restore-proof.sh \

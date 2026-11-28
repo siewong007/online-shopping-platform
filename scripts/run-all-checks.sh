@@ -32,6 +32,7 @@ SCRIPTS=(
   scripts/test-age-header-helper.sh
   scripts/test-restore-proof-cleanup.sh
   scripts/test-snapshot-publish.sh
+  scripts/test-disk-usage.sh
   scripts/test-systemd-units.sh
 )
 
@@ -52,7 +53,12 @@ SUITES=(
   scripts/test-age-header-helper.sh
   scripts/test-restore-proof-cleanup.sh
   scripts/test-snapshot-publish.sh
+  scripts/test-disk-usage.sh
 )
+
+TMP_SC="$(mktemp -d "${TMPDIR:-/tmp}/run-all-checks.XXXXXX")"
+chmod 0700 "$TMP_SC"
+trap 'rm -rf -- "$TMP_SC"' EXIT
 
 echo "=== 1. Checking script syntax with bash -n ==="
 for f in "${SCRIPTS[@]}"; do
@@ -63,8 +69,8 @@ done
 
 echo "=== 2. Running ShellCheck ==="
 for f in "${SCRIPTS[@]}"; do
-  sed 's/\r$//' "$f" > "/tmp/lf-$(basename "$f")"
-  shellcheck -x "/tmp/lf-$(basename "$f")"
+  sed 's/\r$//' "$f" > "$TMP_SC/lf-$(basename "$f")"
+  shellcheck -x "$TMP_SC/lf-$(basename "$f")"
   echo "  shellcheck OK: $f"
 done
 
