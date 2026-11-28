@@ -11,7 +11,7 @@ axum = "0.8"
 base64 = "0.22"
 chacha20poly1305 = "0.10"
 dotenvy = "0.15"
-hmac = "0.12"
+hmac = "0.13"
 lettre = { version = "0.11", default-features = false, features = [
     "builder",
     "ring",
