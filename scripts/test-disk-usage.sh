@@ -68,7 +68,13 @@ bash "$DISK_SH" >/dev/null 2>&1 || rc=$?
 assert_eq "over_threshold_exits_1" "$rc" "1"
 assert_eq "marker_created" "$( [[ -f "$DISK_MARKER" ]] && echo yes || echo no )" "yes"
 assert_eq "hook_invoked_from_backup_env" "$(wc -l < "$HOOK_LOG" | tr -d ' ')" "1"
-grep -qF "disk_usage_high / 90" "$HOOK_LOG" && PASS=$((PASS + 1)) && echo "ok:   hook_payload" || { FAIL=$((FAIL + 1)); echo "FAIL: hook_payload"; }
+if grep -qF "disk_usage_high / 90" "$HOOK_LOG"; then
+  PASS=$((PASS + 1))
+  echo "ok:   hook_payload"
+else
+  FAIL=$((FAIL + 1))
+  echo "FAIL: hook_payload"
+fi
 
 # 3. Repeat within cooldown suppresses duplicate hook invocation.
 rc=0

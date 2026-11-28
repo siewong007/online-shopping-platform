@@ -1,7 +1,7 @@
 import { normalizeError } from "../notifications/errors";
 import type { ValidationFieldError } from "../notifications/types";
 
-const API_URL =
+export const API_URL =
   import.meta.env.VITE_API_URL ?? (import.meta.env.DEV ? "http://localhost:4000" : "");
 const AUTH_TOKEN_STORAGE_KEY = "depot_admin_token";
 const CUSTOMER_TOKEN_STORAGE_KEY = "depot_customer_token";

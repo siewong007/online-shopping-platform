@@ -20,7 +20,12 @@ import type {
 } from "../../src/modules/offers/types";
 import { quoteCheckout } from "../../src/modules/orders/api/orderApi";
 import type { CheckoutQuote, CheckoutQuoteInput } from "../../src/modules/orders/types";
-import { setAuthToken, setCustomerAuthToken, setSupportAuthToken } from "../../src/shared/api/http";
+import {
+  API_URL,
+  setAuthToken,
+  setCustomerAuthToken,
+  setSupportAuthToken
+} from "../../src/shared/api/http";
 import { mockFetch } from "../helpers/mockFetch";
 
 const originalFetch = globalThis.fetch;
@@ -197,7 +202,7 @@ describe("offers API client", () => {
         body: null,
         contentType: null,
         method: "GET",
-        url: "http://localhost:4000/api/offers"
+        url: `${API_URL}/api/offers`
       }
     ]);
   });
@@ -219,7 +224,7 @@ describe("offers API client", () => {
         body: JSON.stringify(quoteInput),
         contentType: "application/json",
         method: "POST",
-        url: "http://localhost:4000/api/checkout/quote"
+        url: `${API_URL}/api/checkout/quote`
       }
     ]);
   });
@@ -245,14 +250,14 @@ describe("offers API client", () => {
         body: null,
         contentType: null,
         method: "GET",
-        url: "http://localhost:4000/api/offers"
+        url: `${API_URL}/api/offers`
       },
       {
         authorization: null,
         body: JSON.stringify(quoteInput),
         contentType: "application/json",
         method: "POST",
-        url: "http://localhost:4000/api/checkout/quote"
+        url: `${API_URL}/api/checkout/quote`
       }
     ]);
   });
@@ -293,49 +298,49 @@ describe("offers API client", () => {
         authorization: "Bearer admin-token",
         contentType: null,
         method: "GET",
-        url: "http://localhost:4000/api/admin/promotions"
+        url: `${API_URL}/api/admin/promotions`
       },
       {
         authorization: "Bearer admin-token",
         contentType: "application/json",
         method: "POST",
-        url: "http://localhost:4000/api/admin/promotions"
+        url: `${API_URL}/api/admin/promotions`
       },
       {
         authorization: "Bearer admin-token",
         contentType: "application/json",
         method: "PUT",
-        url: "http://localhost:4000/api/admin/promotions/11"
+        url: `${API_URL}/api/admin/promotions/11`
       },
       {
         authorization: "Bearer admin-token",
         contentType: null,
         method: "DELETE",
-        url: "http://localhost:4000/api/admin/promotions/11"
+        url: `${API_URL}/api/admin/promotions/11`
       },
       {
         authorization: "Bearer admin-token",
         contentType: null,
         method: "GET",
-        url: "http://localhost:4000/api/admin/vouchers"
+        url: `${API_URL}/api/admin/vouchers`
       },
       {
         authorization: "Bearer admin-token",
         contentType: "application/json",
         method: "POST",
-        url: "http://localhost:4000/api/admin/vouchers"
+        url: `${API_URL}/api/admin/vouchers`
       },
       {
         authorization: "Bearer admin-token",
         contentType: "application/json",
         method: "PUT",
-        url: "http://localhost:4000/api/admin/vouchers/22"
+        url: `${API_URL}/api/admin/vouchers/22`
       },
       {
         authorization: "Bearer admin-token",
         contentType: null,
         method: "DELETE",
-        url: "http://localhost:4000/api/admin/vouchers/22"
+        url: `${API_URL}/api/admin/vouchers/22`
       }
     ]);
     expect(JSON.parse(requests[1].body ?? "")).toEqual(promotionInput);

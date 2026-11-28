@@ -13,7 +13,7 @@ staging.ekowayhardware.com {
     # routes or unauthenticated endpoints (/api/storefront, /api/admin/login, /api/account/login,
     # /api/account/register, /api/checkout*, /api/customer-portal/lookup, /api/offers, /api/support/conversations).
     @staging_gate {
-        expression `!path('/api/payments/hitpay/webhook', '/api/payments/senangpay/callback') && !(header_regexp('Authorization', '(?i)^Bearer\s+\S+') && path('/api/admin/*', '/api/account/me', '/api/account/logout', '/api/account/sessions', '/api/account/sessions/*', '/api/account/products/*', '/api/customer-portal/me/*', '/api/support/conversation', '/api/support/messages') && !path('/api/admin/login', '/api/admin/login/verify'))`
+        expression `!path('/api/payments/hitpay/webhook', '/api/payments/senangpay/callback') && !(header_regexp('Authorization', '(?i)^Bearer\\s+\\S+') && path('/api/admin/*', '/api/account/me', '/api/account/logout', '/api/account/sessions', '/api/account/sessions/*', '/api/account/products/*', '/api/customer-portal/me/*', '/api/support/conversation', '/api/support/messages') && !path('/api/admin/login', '/api/admin/login/verify'))`
     }
     basic_auth @staging_gate {
         staging __STAGING_BASIC_AUTH_HASH__

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 
 import { fetchAdminCatalog } from "../../src/modules/catalog/api/catalogApi";
-import { setAuthToken } from "../../src/shared/api/http";
+import { API_URL, setAuthToken } from "../../src/shared/api/http";
 import { mockFetch } from "../helpers/mockFetch";
 
 const originalFetch = globalThis.fetch;
@@ -70,7 +70,7 @@ describe("admin catalog refresh is read-only", () => {
         body: null,
         contentType: null,
         method: "GET",
-        url: "http://localhost:4000/api/admin/catalog"
+        url: `${API_URL}/api/admin/catalog`
       }
     ]);
   });

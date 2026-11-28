@@ -561,7 +561,7 @@ run "production_active_sessions_aborts" "production restore refuses active DB se
   --restore "$A" --container online-shopping-db --database online_shopping --db-user shop_admin \
   --destroy-target --target-kind production --confirm-production "RESTORE online_shopping" --identity "$I"
 unset FAKE_ACTIVE_DB_SESSIONS
-if grep -q -- '--clean' "$FAKEBIN/docker-argv.log"; then
+if [[ -f "$FAKEBIN/docker-argv.log" ]] && grep -q -- '--clean' "$FAKEBIN/docker-argv.log"; then
   echo "FAIL: production_active_sessions_aborts — pg_restore started while sessions active"; FAIL=$((FAIL+1))
 else
   PASS=$((PASS + 1)); echo "ok:   production_active_sessions_no_pg_restore"

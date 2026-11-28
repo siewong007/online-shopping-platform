@@ -7,6 +7,7 @@ import {
 } from "../../src/modules/support/api/supportApi";
 import type { SupportMessage } from "../../src/modules/support/types";
 import {
+  API_URL,
   getAuthToken,
   getCustomerAuthToken,
   getSupportAuthToken,
@@ -90,7 +91,7 @@ describe("support API authentication", () => {
           message: "Need help with a drill."
         }),
         authorization: null,
-        url: "http://localhost:4000/api/support/conversations"
+        url: `${API_URL}/api/support/conversations`
       }
     ]);
   });

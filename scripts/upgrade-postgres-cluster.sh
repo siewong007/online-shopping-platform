@@ -283,19 +283,31 @@ curl -fsS http://127.0.0.1:8082/health >/dev/null || die "frontend health endpoi
 STAGE="done"
 trap - EXIT
 DUMP_ARTIFACT="$WORK_DIR/db.dump"
-if command -v age >/dev/null 2>&1 && [[ -r "$APP_DIR/backup.env" ]] \
-  && { source "$(dirname "${BASH_SOURCE[0]}")/backup-env-parser.sh" 2>/dev/null \
-    || source "$APP_DIR/backup-env-parser.sh" 2>/dev/null; } \
-  && command -v parse_backup_env >/dev/null 2>&1 \
-  && parse_backup_env "$APP_DIR/backup.env" enforce_perms \
-  && [[ -n "${BACKUP_AGE_RECIPIENT:-}" ]]; then
-  if age --encrypt --recipient "$BACKUP_AGE_RECIPIENT" --output "$WORK_DIR/db.dump.age" "$WORK_DIR/db.dump"; then
-    chmod 0600 "$WORK_DIR/db.dump.age"
-    rm -f -- "$WORK_DIR/db.dump"
-    DUMP_ARTIFACT="$WORK_DIR/db.dump.age"
-    log "encrypted resting upgrade dump: $DUMP_ARTIFACT"
-  else
-    log "WARNING: failed to encrypt resting upgrade dump; plaintext dump remains at $WORK_DIR/db.dump"
+if command -v age >/dev/null 2>&1 && [[ -r "$APP_DIR/backup.env" ]]; then
+  _upgrade_parser=""
+  for _candidate in \
+    "$(dirname "${BASH_SOURCE[0]}")/backup-env-parser.sh" \
+    "$APP_DIR/backup-env-parser.sh"; do
+    if [[ -r "$_candidate" ]]; then
+      _upgrade_parser="$_candidate"
+      break
+    fi
+  done
+  if [[ -n "$_upgrade_parser" ]]; then
+    # shellcheck disable=SC1090
+    source "$_upgrade_parser"
+  fi
+  if command -v parse_backup_env >/dev/null 2>&1 \
+    && parse_backup_env "$APP_DIR/backup.env" enforce_perms \
+    && [[ -n "${BACKUP_AGE_RECIPIENT:-}" ]]; then
+    if age --encrypt --recipient "$BACKUP_AGE_RECIPIENT" --output "$WORK_DIR/db.dump.age" "$WORK_DIR/db.dump"; then
+      chmod 0600 "$WORK_DIR/db.dump.age"
+      rm -f -- "$WORK_DIR/db.dump"
+      DUMP_ARTIFACT="$WORK_DIR/db.dump.age"
+      log "encrypted resting upgrade dump: $DUMP_ARTIFACT"
+    else
+      log "WARNING: failed to encrypt resting upgrade dump; plaintext dump remains at $WORK_DIR/db.dump"
+    fi
   fi
 fi
 
