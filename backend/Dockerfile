@@ -1,5 +1,5 @@
 # Multi-stage build for the Rust/Axum API.
-FROM rust:1.95.0-bookworm AS builder
+FROM rust:1.100.0-bookworm AS builder
 
 RUN apt-get update && apt-get install -y \
     pkg-config \
