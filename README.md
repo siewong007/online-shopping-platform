@@ -18,7 +18,7 @@ The platform currently runs in **showcase-first mode** (`VITE_ENABLE_SHOP=false`
 
 - **Storefront (when `VITE_ENABLE_SHOP=true`)**: department navigation, job lenses, search, price/stock/sale filters, product detail view with Schema.org JSON-LD & verified-buyer reviews, promotions/vouchers, stock-aware cart drawer, HitPay / senangPay checkout, customer accounts (tiers, points, session management, password reset, guest order lookup), live support chat, and offline fallback data.
 - **Admin Console (when `VITE_ENABLE_ADMIN=true`)**: RBAC-gated operations dashboard, exception queue, order & fulfillment board, catalog CRUD + AutoCount CSV & image manifest import, promotions/vouchers, payment ledger/reconciliation/refunds/UAT activation grants, sales pipeline, invoices + AutoCount CSV export, customer portal management, support inbox, settings, TOTP MFA, and persistent audit log.
-- **API & Security**: Axum REST API with SQLx + PostgreSQL, separate Admin and Customer bearer-token realms, per-IP rate limiting, login throttling, Cloudflare Turnstile verification on public POST routes, asynchronous SMTP email outbox, abandoned-order stock sweep, and `/api/health` schema readiness probe.
+- **API & Security**: Axum REST API with SQLx + PostgreSQL, separate Admin and Customer bearer-token realms, per-IP rate limiting, login throttling, Cloudflare Turnstile verification on public POST routes, asynchronous SMTP email outbox, abandoned-order stock sweep, and `/api/health` schema readiness probe. The route list, schema, and session rules are recorded in [docs/platform.md](./docs/platform.md).
 
 ## Tech Stack
 
@@ -36,18 +36,20 @@ online-shopping-platform/
 ├── backend/            # Rust Axum API
 │   ├── src/
 │   │   ├── main.rs     # Server bootstrap, background workers
-│   │   ├── routes.rs   # Router & middleware layers
+│   │   ├── routes/     # Public, admin, and webhook routers
 │   │   ├── db/         # SQLx queries by domain
 │   │   ├── modules/    # Controllers, services, repositories, DTOs
-│   │   └── models.rs   # Domain types
-│   ├── migrations/     # Append-only SQL schema & seed migrations
+│   │   └── models/     # Domain types
+│   ├── migrations/     # Append-only SQL (baseline: 0001_schema.sql)
+│   ├── db/seed.sql     # Idempotent reference data
 │   └── Cargo.toml
 ├── frontend/           # React + TypeScript SPA
 │   ├── src/
 │   │   ├── App.tsx
-│   │   ├── app/        # Feature flags, routing, helpers, API adapters
+│   │   ├── app/        # Feature flags, routing, admin shell, storefront sync
 │   │   ├── modules/    # Feature modules (landing, storefront, dashboard, legal, etc.)
 │   │   ├── shared/     # Shared components, HTTP client, SEO, notifications
+│   │   ├── styles/     # Global CSS partials (no Tailwind)
 │   │   ├── i18n/       # EN / BM / 中文 translations
 │   │   └── data/       # Offline fallback data & permission page registry
 │   ├── tests/          # Bun unit & component tests
@@ -112,6 +114,7 @@ bash scripts/run-all-checks.sh   # ShellCheck + bash -n + backup/restore guardra
 | [CONTRIBUTING.md](./CONTRIBUTING.md) | Branch workflow, commit rules, coding standards, verification gates |
 | [CHANGELOG.md](./CHANGELOG.md) | Release and unreleased change history |
 | [CLAUDE.md](./CLAUDE.md) | Repository architecture, conventions, and AI agent instructions |
+| [docs/platform.md](./docs/platform.md) | Implemented routes, schema, sessions, workers, and frontend map |
 | [docs/environments.md](./docs/environments.md) | Local / staging / production topology, env vars, CI/CD workflows |
 | [docs/operations-runbook.md](./docs/operations-runbook.md) | Encrypted backups, disaster restore, and PostgreSQL cluster upgrades |
 | [docs/roadmap.md](./docs/roadmap.md) | Remaining launch blockers and unimplemented engineering backlog |

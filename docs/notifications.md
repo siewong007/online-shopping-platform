@@ -1,6 +1,6 @@
 # Notifications & Error Handling
 
-The shared notification and error-reporting system lives in `frontend/src/shared/notifications/`. In `frontend/src/main.tsx`, `NotificationProvider` wraps `AppErrorBoundary`, `LanguageProvider`, and `App`:
+The shared notification and error-reporting system lives in `frontend/src/shared/notifications/`. The rest of the implemented system is recorded in [platform.md](platform.md). In `frontend/src/main.tsx`, `NotificationProvider` wraps `AppErrorBoundary`, `LanguageProvider`, and `App`:
 
 ```tsx
 <NotificationProvider>

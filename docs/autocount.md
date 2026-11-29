@@ -2,6 +2,8 @@
 
 Goal: sync sales invoices, customers (debtors), and payment status from this platform into **AutoCount** so bookkeeping and Malaysian LHDN **MyInvois** e-Invoicing happen there without double entry.
 
+Shipped invoice and catalogue endpoints are also listed in [platform.md](platform.md). This file owns the integration rules and the unfinished phases.
+
 ---
 
 ## 1. Current Implementation Status

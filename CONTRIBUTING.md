@@ -21,18 +21,19 @@ Follow the [Quick Start](./README.md#quick-start) in `README.md` to start Postgr
 ## Coding Standards
 
 ### Rust (`backend/`)
-- Domain types live in `backend/src/models.rs`; database queries live under `backend/src/db/` (single files like `db/settings.rs` or cohesive directory modules like `db/{orders,payments,invoices}/`; do not create `backend/src/db.rs`); HTTP handlers live under `backend/src/modules/` and stay thin.
+- Domain types live under `backend/src/models/` (re-exported from `models/mod.rs`). Database queries live under `backend/src/db/` (single files like `db/settings.rs` or cohesive directory modules like `db/{orders,payments,invoices}/`; do not create `backend/src/db.rs`). HTTP wiring lives under `backend/src/routes/`; handlers under `backend/src/modules/` stay thin.
 - Use `anyhow::Result` internally and map errors to HTTP status codes at the controller boundary.
 - Keep `cargo fmt` and `cargo clippy --all-targets -- -D warnings` clean.
 
 ### TypeScript / React (`frontend/`)
 - Functional components and hooks only; keep `.tsx` files limited to React component exports so Vite Fast Refresh and `eslint-plugin-react-refresh` remain clean.
-- Keep shared types in `frontend/src/types.ts`, non-component helpers in `.ts` modules, and fallback storefront data working when the API is offline (`frontend/src/data/fallback.ts`).
-- Do not introduce Tailwind or a third-party UI/CSS framework without discussion; styling lives in `frontend/src/styles.css` and module stylesheets (`landing.css`, `storefront.css`, `admin.css`).
+- Keep shared types in `frontend/src/types.ts` and `modules/*/types.ts`. Keep non-component helpers in `.ts` modules. Keep fallback storefront data working when the API is offline (`frontend/src/data/fallback.ts`, `frontend/src/data/storefrontFallback.ts`).
+- Do not introduce Tailwind or a third-party UI/CSS framework without discussion. Styling lives in `frontend/src/styles.css`, `frontend/src/styles/*.css`, and the module stylesheets `landing.css`, `storefront.css`, and `dashboard/admin.css`.
 
 ### SQL (`backend/migrations/` & `backend/db/`)
 - Baseline schema lives in `backend/migrations/0001_schema.sql` (pure DDL only) and idempotent baseline seed data lives in `backend/db/seed.sql`.
-- Incremental schema changes are **append-only**: never edit an already-applied migration. Check `ls backend/migrations/` for the current highest number and add `NNNN_<description>.sql`.
+- Incremental schema changes are **append-only**: never edit an already-applied migration. Check `ls backend/migrations/` for the current highest number and add `NNNN_<description>.sql`. The live baseline is `0001_schema.sql`.
+- When a change adds or removes a route, table, worker, session rule, feature flag, or seeded business setting, update [docs/platform.md](./docs/platform.md) in the same change.
 - Apply locally with `make migrate` (delegates to `deploy/migrate.sh`, tracking SHA-256 checksums in `app_schema_migrations`), `make seed` for reference data, or `make db-reset` for a clean rebuild.
 
 ## Verification Gates

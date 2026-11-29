@@ -13,6 +13,7 @@ Single source of truth for AI coding agents working in this repository.
 
 | When you are… | Read |
 |---|---|
+| Checking routes, schema, sessions, workers, or the frontend map | [docs/platform.md](docs/platform.md) |
 | Checking environments, env vars, or CI/CD workflows | [docs/environments.md](docs/environments.md) |
 | Running backups, restores, or Postgres cluster upgrades | [docs/operations-runbook.md](docs/operations-runbook.md) |
 | Reviewing pre-launch blockers or open backlog items | [docs/roadmap.md](docs/roadmap.md) |
@@ -58,6 +59,7 @@ A change is not complete until the applicable gates pass in this session:
 - Domain types live under `backend/src/models/` (re-exported via `models/mod.rs`).
 - Database access lives under `backend/src/db/` (one file or cohesive directory module per area, e.g. `db/orders/`, `db/payments/`, `db/invoices/`, `db/settings.rs`) — never create `backend/src/db.rs`.
 - HTTP wiring lives under `backend/src/routes/` with thin handlers under `backend/src/modules/`.
+- When a change adds or removes a route, table, worker, session rule, feature flag, or seeded business setting, update [docs/platform.md](docs/platform.md) in the same change.
 - Use `anyhow::Result` internally; map to typed HTTP status errors at the controller boundary. Avoid `.unwrap()` on fallible paths.
 
 ### React / TypeScript (`frontend/`)

@@ -1,6 +1,6 @@
 # Roadmap & Launch Readiness
 
-This document tracks **only** unimplemented work and pre-launch business/infrastructure blockers. Shipped features live in the codebase and [CHANGELOG.md](../CHANGELOG.md).
+This document tracks **only** unimplemented work and pre-launch business/infrastructure blockers. Shipped behavior is recorded in [platform.md](platform.md) and [CHANGELOG.md](../CHANGELOG.md).
 
 ---
 
@@ -44,8 +44,6 @@ The site currently operates in **showcase-first mode**:
 
 - **PostgreSQL cluster upgrade (`19beta1` → PG 18 GA / target release)**:
   - `postgres:19beta1` remains intentionally pinned in runtime/backup tooling for parity while PG 18 GA upgrade readiness is verified; same-major beta bumps change `CATALOG_VERSION_NO`, so execute the dump/re-init/restore procedure via `.github/workflows/pg-upgrade.yml` and [operations-runbook.md](operations-runbook.md).
-- **CI/CD deployment pipeline hardening**:
-  - Production `deploy.yml` chains after `Deploy staging`, and staging manual dispatches enforce `master` branch + passing CI checks before rollout.
 - **External monitoring & backup alerting**:
   - Point an external uptime watcher at `https://ekowayhardware.com/api/health`.
   - Configure `BACKUP_NOTIFY_HOOK` in `/opt/online-shopping/backup.env` so backup failures send an external alert in addition to the local failure marker and `CRITICAL` journal entry.
@@ -60,5 +58,7 @@ The site currently operates in **showcase-first mode**:
   - Deferred pending owner sign-off on balancing Malaysia PDPA erasure rights against 7-year statutory retention of tax/order/e-Invoice records (soft-delete vs. anonymization). Currently `/privacy` routes requests to the Privacy Officer.
 - **Product imagery & uploads**:
   - Complete product-image coverage for published SKUs; evaluate multipart image upload (`POST /api/admin/products/{id}/image` with magic-byte sniffing, EXIF stripping, and size cap) if pasting image URLs/manifests becomes insufficient.
+- **Job-lens merchandising**:
+  - `frontend/src/modules/storefront/jobLenses.ts` defines Rain & Roofline, Water Supply, Wet Works, and Cutting & Fixing with `approvedForProduction: false` and empty `departmentSlugs`. Map real departments and flip the flag only after catalogue review.
 - **Post-launch payment expansion**:
   - Add extra e-wallet or BNPL methods only after core production payment and reconciliation flows are stable.

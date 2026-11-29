@@ -220,7 +220,7 @@ sudo bash /opt/online-shopping/releases/"$(cat /opt/online-shopping/current-tag)
 Do **not** push unrelated changes to `master` until the Git repo's pinned `postgres:` tag matches the live cluster — otherwise the next automated deploy will recreate the old engine against the new cluster and crash-loop:
 
 ```bash
-rg -l 'postgres:19beta1' deploy .github scripts docker-compose.yml README.md CLAUDE.md
+rg -l 'postgres:19beta1' deploy .github scripts docker-compose.yml README.md CLAUDE.md docs
 # Update all matching pins + backend/src/modules/health/controller.rs postgres_target, then commit and push.
 ```
 
@@ -237,3 +237,24 @@ docker compose up -d db && sleep 5
 docker compose exec -T db pg_restore -U project_depot -d project_depot < /tmp/local-pre-upgrade.dump
 docker compose up -d
 ```
+
+---
+
+## 3. Host Disk Monitoring
+
+`online-shopping-disk-usage.timer` runs `check-disk-usage.sh` daily at 02:45 UTC. It reads root filesystem usage (`df -P /`) and alerts at `DISK_USAGE_THRESHOLD` (default `85`):
+
+1. Writes `/opt/online-shopping/disk-usage.marker` (mode `0600`).
+2. Emits a `user.warning` journal entry.
+3. If `BACKUP_NOTIFY_HOOK` is set, runs `<hook> disk_usage_high <mountpoint> <usage-percent>`.
+
+While usage stays at or above the threshold, the hook fires at most once per `DISK_USAGE_ALERT_COOLDOWN_SECONDS` (default `21600`, 6 hours). Dropping under the threshold deletes the marker. This unit does **not** use `OnFailure=online-shopping-backup-notify.service`, so a disk warning is not recorded as a backup failure.
+
+```bash
+sudo systemctl status online-shopping-disk-usage.timer
+sudo test -e /opt/online-shopping/disk-usage.marker \
+  && echo "DISK USAGE IS HIGH" \
+  || echo "no disk-usage marker"
+```
+
+`online-shopping-backup-health.timer` runs every 15 minutes. `check-backup-health.sh` fails when `backup-status.json` is missing, `error`, `ok` but older than 36 hours (`CHECK_BACKUP_STALE_SECONDS`), `running` for longer than 6 hours, or any other status. Failure writes `backup-health.FAILED` and starts `online-shopping-backup-notify.service`.

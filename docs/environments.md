@@ -57,6 +57,8 @@ Templates live in `backend/.env.example` and `frontend/.env.example`. Never comm
 | `HITPAY_SANDBOX_API_KEY` / `HITPAY_SANDBOX_WEBHOOK_SALT` / `HITPAY_SANDBOX_API_URL` / `HITPAY_REDIRECT_URL` | No | `https://api.sandbox.hit-pay.com` | HitPay sandbox credentials and browser return URL |
 | `HITPAY_PRODUCTION_API_KEY` / `HITPAY_PRODUCTION_WEBHOOK_SALT` / `HITPAY_PRODUCTION_API_URL` | No | `https://api.hit-pay.com` | Live HitPay credentials (never reuse sandbox keys) |
 | `TURNSTILE_SECRET_KEY` | No | — | Cloudflare Turnstile server secret (unset = fail-open for local dev) |
+| `TURNSTILE_SITEVERIFY_URL` | No | Cloudflare siteverify | Test-only verifier URL. Ignored when `APP_ENV=production` |
+| `HITPAY_API_KEY` / `HITPAY_WEBHOOK_SALT` | No | — | Legacy sandbox aliases. New environments use `HITPAY_SANDBOX_*` |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_FROM_ADDRESS` | No | Port `587` | Transactional email relay (`SMTP_HOST` and `SMTP_FROM_ADDRESS` must both be set if enabled) |
 | `RUST_LOG` | No | `info,tower_http=info` | Tracing filter directives (`backend/.env.example` sets `info,online_shopping=debug`) |
 
@@ -97,3 +99,7 @@ bash scripts/run-all-checks.sh
 | `.github/workflows/deploy-staging.yml` | `workflow_run` after `CI` succeeds on `master`, or `workflow_dispatch` (enforces `master` + passing `CI` run) | Builds `linux/amd64` images with scoped BuildKit caches, uploads checksummed bundle via SSH to `/opt/online-shopping-staging`, and verifies `https://staging.ekowayhardware.com/health` |
 | `.github/workflows/deploy.yml` | `workflow_run` after `Deploy staging` succeeds on `master` only (no manual dispatch) | Builds `linux/amd64` images with scoped BuildKit caches, checks VPS disk capacity, deploys checksummed bundle to `/opt/online-shopping`, runs pre-deploy encrypted dump + post-deploy backup check, and verifies `https://ekowayhardware.com/health` |
 | `.github/workflows/pg-upgrade.yml` | `workflow_dispatch` (`environment`: `staging` \| `production`, confirm `UPGRADE POSTGRES`) | Runs dry-run preflight then executes `scripts/upgrade-postgres-cluster.sh` on the selected VPS environment and commits matching `postgres:` tag pins to Git |
+
+`GET /api/health` returns `{ status, rust_target, react_target, postgres_target }` after a schema readiness check. `503` means the database or required columns are unavailable. Route and session behavior is recorded in [platform.md](platform.md).
+
+Dependabot (`.github/dependabot.yml`) opens weekly grouped updates for Cargo, frontend npm, root npm, Docker, and GitHub Actions. It ignores semver-minor and semver-major updates of the `rust` and `oven/bun` base images so those stay pinned to `backend/rust-toolchain.toml` and `.bun-version`.

@@ -1,5 +1,7 @@
 # Refund and Inventory Policy
 
+Order and payment routes are listed in [platform.md](platform.md). This file is the restock rule.
+
 ## Production Policy
 
 A payment refund updates the financial ledger only and **must not** automatically increase physical stock. A successful refund does not prove Ekoway has received the item back in sellable condition; restocking remains an audited admin decision until item-level return receipt and inspection are recorded.
