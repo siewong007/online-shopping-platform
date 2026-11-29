@@ -1,11 +1,11 @@
-import { fallbackCustomerPortalProfiles } from "../../../data/fallback";
-import { deleteJson, fetchJson, postJson, putJson, requestJson } from "../../../shared/api/http";
+import { fallbackCustomerPortalProfiles } from "@/data/fallback";
+import { deleteJson, fetchJson, postJson, putJson, requestJson } from "@/shared/api/http";
 import {
   adminListPath,
   normalizePagedResponse,
   type AdminListParams,
   type PagedResponse
-} from "../../../shared/api/pagination";
+} from "@/shared/api/pagination";
 import type {
   CreateCustomerPortalProfileInput,
   CustomerLookupPayload,

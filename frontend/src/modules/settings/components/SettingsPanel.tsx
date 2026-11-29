@@ -1,7 +1,7 @@
 import { type FormEvent, useState } from "react";
 
-import { formatOrderDate } from "../../../shared/formatters";
-import { useNotifications } from "../../../shared/notifications";
+import { formatOrderDate } from "@/shared/formatters";
+import { useNotifications } from "@/shared/notifications";
 import type { SystemSetting, UpdateSystemSettingInput } from "../types";
 
 type SettingsPanelProps = {

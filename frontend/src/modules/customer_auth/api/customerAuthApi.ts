@@ -1,4 +1,4 @@
-import { requestJson, setCustomerAuthToken, turnstileHeaders } from "../../../shared/api/http";
+import { requestJson, setCustomerAuthToken, turnstileHeaders } from "@/shared/api/http";
 import type {
   CustomerAuthPayload,
   CustomerLoginInput,

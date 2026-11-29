@@ -102,7 +102,7 @@ cat /opt/online-shopping/backup-status.json
 Every non-zero backup or health-check exit triggers `online-shopping-backup-notify.service` (`deploy/notify-backup-failure.sh`), which:
 1. Writes `/opt/online-shopping/backup-failure.marker` (mode `0600`) with `notified_at`, `category`, `status_file`, and `hook`.
 2. Emits a `CRITICAL` syslog/journal entry (`logger -p user.crit`).
-3. Executes `BACKUP_NOTIFY_HOOK <status-file> <category>` if configured.
+3. Executes `BACKUP_NOTIFY_HOOK backup_failed <status-file> <category>` if configured.
 
 Weekly or alert-response staff check:
 
@@ -158,7 +158,7 @@ When `online-shopping-db` does not exist yet on a replacement host, `restore.sh`
 ### Key custody, retention, and troubleshooting
 
 - **Key custody**: keep the `age` private identity off-server only (never in Git, never on the VPS, never in the backup bucket). `secrets.env` is not included in database backups.
-- **Retention**: keeps `BACKUP_LOCAL_RETENTION_COUNT` (default `3`) locally, and `BACKUP_REMOTE_DAILY_RETENTION` (`14`) + `BACKUP_REMOTE_WEEKLY_RETENTION` (`8`) remotely, ordered deterministically by ISO timestamp in the filename. Pruning only runs after remote size + MD5 verification succeeds.
+- **Retention**: keeps `BACKUP_LOCAL_RETENTION_COUNT` (default `3`) locally, and `BACKUP_REMOTE_DAILY_RETENTION` (`14`) + `BACKUP_REMOTE_WEEKLY_RETENTION` (`8`) remotely, ordered deterministically by ISO timestamp in the filename. Pruning only runs after remote size + SHA-256 verification succeeds.
 
 | Code / `error_category` | Cause / Fix |
 |---|---|
@@ -166,7 +166,7 @@ When `online-shopping-db` does not exist yet on a replacement host, `restore.sh`
 | `db_unavailable` | `online-shopping-db` not running; check `docker ps` |
 | `dump_failed` | `pg_dump` errored; check `journalctl -u online-shopping-backup.service` |
 | `encrypt_failed` | `age` errored; verify `BACKUP_AGE_RECIPIENT` |
-| `upload_failed` / `upload_verify_failed` | `rclone` copy, size, or MD5 check failed; inspect remote connectivity |
+| `upload_failed` / `upload_verify_failed` | `rclone` copy, size, or SHA-256 download check failed; inspect remote connectivity |
 | `already_running` / `interrupted` / `running` | Lock held, signal caught, or process killed (`running` is never treated as `ok`) |
 | `missing_target` / `invalid_target` / `production_confirmation_required` | Missing or non-canonical restore flags / missing `--confirm-production` |
 | `target_resolution_failed` | Target container not found by `docker inspect` (follow fresh-host sequence `D3`) |
@@ -183,8 +183,8 @@ Same-major PostgreSQL beta releases can change `CATALOG_VERSION_NO` (for example
 Production, staging, CI, and local development currently keep `postgres:19beta1` pinned intentionally. Because PostgreSQL 19 is pre-GA beta software, plan the convergence to **PostgreSQL 18 GA** (`postgres:18` or `postgres:18.x`) during a maintenance window rather than remaining permanently on a beta engine:
 
 1. **Before switching**: keep all migrations purely standard PostgreSQL SQL/PLpgSQL compatible with PG 18+ (no PG 19-only syntax).
-2. **Backup/dump invariant**: `upgrade-postgres-cluster.sh` acquires `backup.lock`, pre-pulls the target engine, **stops `frontend` and `backend` before taking `pg_dump -Fc`** so no writes slip in between dump and volume swap, and keeps an `age`-encrypted copy of the pre-upgrade dump alongside the raw tarball snapshot (`chmod 0700` staging directory, rolled back cleanly if dump fails).
-3. **Executing the cutover**: dispatch `.github/workflows/pg-upgrade.yml` (which updates both `deploy/docker-compose.prod.yml` and `deploy/docker-compose.staging.yml`, plus CI and local pins) with target tag e.g. `18` after a clean staging proof and off-server backup verification.
+2. **Backup/dump invariant**: `upgrade-postgres-cluster.sh` acquires `backup.lock`, pre-pulls the target engine, **stops `frontend` and `backend` before taking `pg_dump -Fc`** so no writes slip in between dump and volume swap, retains a raw tarball snapshot (`chmod 0700` staging directory) during the soak window, and encrypts the pre-upgrade dump with `age` once restore and verification succeed.
+3. **Executing the cutover**: dispatch `.github/workflows/pg-upgrade.yml` first with `environment=staging` (which upgrades staging and flips staging pins), then with `environment=production` (which upgrades production and flips production/shared pins).
 4. **Admin session & deploy cadence**: admin Bearer sessions now enforce a `2h` idle timeout (`admin_sessions.last_seen_at`) and `24h` maximum lifetime; production deploys in `.github/workflows/deploy.yml` chain automatically after `Deploy staging` succeeds on `master`.
 
 ### What `scripts/upgrade-postgres-cluster.sh` does

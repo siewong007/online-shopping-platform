@@ -1,4 +1,4 @@
-import { requestJson, setAuthToken, turnstileHeaders } from "../../../shared/api/http";
+import { requestJson, setAuthToken, turnstileHeaders } from "@/shared/api/http";
 import type {
   AdminAuthPayload,
   AdminLoginInput,

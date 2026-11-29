@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { orderTotalCents } from "../../../app/adminHelpers";
-import { downloadBlob } from "../../../app/utils";
-import { escapeCsvCell } from "../../../shared/csv";
-import { currencyFromCents, formatOrderDate, formatRelativeTime } from "../../../shared/formatters";
-import { useNotifications } from "../../../shared/notifications";
+import { orderTotalCents } from "@/app/adminHelpers";
+import { downloadBlob } from "@/app/utils";
+import { escapeCsvCell } from "@/shared/csv";
+import { currencyFromCents, formatOrderDate, formatRelativeTime } from "@/shared/formatters";
+import { useNotifications } from "@/shared/notifications";
 import type { ActivityItem, AdminDashboardPayload } from "../types";
-import type { FulfillmentStatus, Order, UpdateOrderFulfillmentInput } from "../../orders/types";
-import type { Payment } from "../../payments/types";
+import type { FulfillmentStatus, Order, UpdateOrderFulfillmentInput } from "@/modules/orders/types";
+import type { Payment } from "@/modules/payments/types";
 import { buildOperationsQueueItem, type Priority } from "./operationsQueue";
 
 type SavedView =

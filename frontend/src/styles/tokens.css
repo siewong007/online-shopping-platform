@@ -1,0 +1,43 @@
+:root {
+  --page: #f5f2ec;
+  --surface: #fffefb;
+  --surface-soft: #fbf9f4;
+  --ink: #17191a;
+  --muted: #55584f;
+  --line: #e4dfd5;
+  --orange: #14342a;
+  --orange-deep: #14342a;
+  --charcoal: #14342a;
+  --charcoal-soft: #2a6a50;
+  --sand: #f5f2ec;
+  --success: #2a6a50;
+  --warning: #9a5b13;
+  --danger: #b42318;
+  --shadow: none;
+  --display: "Archivo", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+
+  /* 3a Worklist architectural tokens promoted globally for cross-surface cohesion */
+  --worklist-ground: #f5f2ec;
+  --worklist-surface: #fffefb;
+  --worklist-well: #fbf9f4;
+  --worklist-ink: #17191a;
+  --worklist-ink-2: #4a4d47;
+  --worklist-ink-3: #55584f;
+  --worklist-ink-4: #6e6b63;
+  --worklist-ink-5: #8a867d;
+  --worklist-line: #e4dfd5;
+  --worklist-ground-line: #ddd7cb;
+  --worklist-inner-line: #efebe3;
+  --worklist-control-line: #c9c2b4;
+  --worklist-input-line: #d8d2c6;
+  --worklist-green-deep: #14342a;
+  --worklist-green: #2a6a50;
+  --worklist-green-on-dark: #8fb3a2;
+  --worklist-green-on-dark-muted: #cdddd5;
+  --worklist-orange: #d2542a;
+  --worklist-display: Archivo, "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --worklist-sans:
+    "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  --worklist-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}

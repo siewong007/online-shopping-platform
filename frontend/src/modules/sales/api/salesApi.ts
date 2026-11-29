@@ -1,11 +1,11 @@
-import { fallbackSales, fallbackSalesSummary } from "../../../data/fallback";
-import { fetchJson, putJson } from "../../../shared/api/http";
+import { fallbackSales, fallbackSalesSummary } from "@/data/fallback";
+import { fetchJson, putJson } from "@/shared/api/http";
 import {
   adminListPath,
   normalizePagedResponse,
   type AdminListParams,
   type PagedResponse
-} from "../../../shared/api/pagination";
+} from "@/shared/api/pagination";
 import type {
   SalesRecord,
   SalesSummaryPayload,

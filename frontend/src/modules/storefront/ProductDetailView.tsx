@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { useI18n } from "../../i18n/LanguageContext";
-import { fetchProductDetail } from "../../modules/reviews/api/reviewsApi";
-import type { ProductReview } from "../../modules/reviews/types";
-import { ApiError } from "../../shared/api/http";
-import { buildProductJsonLd, serializeJsonLd } from "../../shared/seo";
-import type { Product, ProductDetailPayload, StorefrontPayload } from "../../types";
+import { useI18n } from "@/i18n/LanguageContext";
+import { fetchProductDetail } from "@/modules/reviews/api/reviewsApi";
+import type { ProductReview } from "@/modules/reviews/types";
+import { ApiError } from "@/shared/api/http";
+import { buildProductJsonLd, serializeJsonLd } from "@/shared/seo";
+import type { Product, ProductDetailPayload, StorefrontPayload } from "@/types";
 
 import {
   askPriceHref,
@@ -16,7 +16,7 @@ import {
   PURCHASE_ENABLED
 } from "./helpers";
 import "./storefront.css";
-import { ListingProductMedia, ListingStockLine } from "./listing";
+import { ListingProductMedia, ListingStockLine } from "./ProductListing";
 import { ProductReviewsSection } from "./ProductReviewsSection";
 
 type ProductDetailViewProps = {

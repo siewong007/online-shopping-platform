@@ -7,7 +7,7 @@ import {
   setCustomerAuthToken,
   turnstileHeaders,
   type AuthScope
-} from "../../../shared/api/http";
+} from "@/shared/api/http";
 import type {
   CreateSupportConversationInput,
   CreateSupportConversationResponse,

@@ -136,7 +136,7 @@ async fn register_customer(app: Router) -> String {
     body["token"].as_str().expect("token").to_string()
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn controlled_mode_refuses_ordinary_customers_over_http_without_touching_commerce(
     pool: PgPool,
 ) {
@@ -176,7 +176,7 @@ async fn controlled_mode_refuses_ordinary_customers_over_http_without_touching_c
     assert_eq!(after.stock, before.stock, "no stock may be held");
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn disabled_mode_refuses_the_checkout_route_outright(pool: PgPool) {
     let product_id = seed_product(&pool).await;
     let before = commerce(&pool, product_id).await;
@@ -194,7 +194,7 @@ async fn disabled_mode_refuses_the_checkout_route_outright(pool: PgPool) {
     assert_eq!(after.stock, before.stock);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn a_rejected_attempt_reveals_nothing_about_the_authorization_it_presented(pool: PgPool) {
     let product_id = seed_product(&pool).await;
     let app = app_in_mode(pool.clone(), PaymentActivationMode::Controlled);
@@ -238,7 +238,7 @@ async fn a_rejected_attempt_reveals_nothing_about_the_authorization_it_presented
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn issuing_an_activation_authorization_is_restricted_to_the_super_admin(pool: PgPool) {
     let app = common::app(pool.clone());
     common::create_admin(&pool, "Super Admin", "super-issuer", "secret123").await;
@@ -307,7 +307,7 @@ async fn issuing_an_activation_authorization_is_restricted_to_the_super_admin(po
     assert_eq!(stored_in_the_clear, 0, "only the digest is stored");
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn legacy_checkout_route_is_gated_in_disabled_and_controlled_modes(pool: PgPool) {
     let product_id = seed_product(&pool).await;
     let before = commerce(&pool, product_id).await;

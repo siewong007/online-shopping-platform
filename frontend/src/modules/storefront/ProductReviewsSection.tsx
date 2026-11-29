@@ -1,9 +1,9 @@
 import { type FormEvent, useState } from "react";
 
-import { intlLocaleFor, useI18n } from "../../i18n/LanguageContext";
-import { TurnstileSlot, useTurnstile } from "../../shared/components/TurnstileSlot";
-import { parseApiTimestamp } from "../../shared/formatters";
-import { normalizeError } from "../../shared/notifications";
+import { intlLocaleFor, useI18n } from "@/i18n/LanguageContext";
+import { TurnstileSlot, useTurnstile } from "@/shared/components/TurnstileSlot";
+import { parseApiTimestamp } from "@/shared/formatters";
+import { normalizeError } from "@/shared/notifications";
 import { createProductReview } from "../reviews/api/reviewsApi";
 import type { ProductReview } from "../reviews/types";
 

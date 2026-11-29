@@ -8,8 +8,8 @@ import {
   type AdminTab,
   type AdminTabGroup,
   type ChangeOwnPasswordFormValues
-} from "../../app/adminHelpers";
-import { EkowayMark } from "../../shared/components/EkowayMark";
+} from "@/app/adminHelpers";
+import { EkowayMark } from "@/shared/components/EkowayMark";
 import "./admin.css";
 import type {
   CreatePromotionInput,
@@ -19,8 +19,8 @@ import type {
   UpdateVoucherInput,
   Voucher
 } from "../offers/types";
-import { RecordForm, RecordModal } from "../../shared/components/RecordModal";
-import { useNotifications } from "../../shared/notifications";
+import { RecordForm, RecordModal } from "@/shared/components/RecordModal";
+import { useNotifications } from "@/shared/notifications";
 import type {
   ActivityItem,
   AdminDashboardPayload,
@@ -67,7 +67,7 @@ import type {
   UpdateSalesDetailsInput,
   UpdateSalesStatusInput,
   UpdateSystemSettingInput
-} from "../../types";
+} from "@/types";
 
 const MfaCard = lazy(() =>
   import("../admin_users/components/TeamPanel").then((m) => ({ default: m.MfaCard }))

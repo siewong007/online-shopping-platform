@@ -29,7 +29,7 @@ async fn stub_siteverify() -> String {
     url
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn protected_post_without_token_is_rejected(pool: PgPool) {
     let app = common::app_with_turnstile(pool, &stub_siteverify().await);
 
@@ -46,7 +46,7 @@ async fn protected_post_without_token_is_rejected(pool: PgPool) {
     assert_eq!(body["code"], "TURNSTILE_REQUIRED");
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn accepted_token_reaches_the_handler(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "ts-admin", "secret123").await;
     let app = common::app_with_turnstile(pool, &stub_siteverify().await);
@@ -65,7 +65,7 @@ async fn accepted_token_reaches_the_handler(pool: PgPool) {
     assert!(body["token"].is_string(), "{body}");
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn rejected_token_is_forbidden(pool: PgPool) {
     let app = common::app_with_turnstile(pool, &stub_siteverify().await);
 
@@ -83,7 +83,7 @@ async fn rejected_token_is_forbidden(pool: PgPool) {
     assert_eq!(body["code"], "TURNSTILE_FAILED");
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn non_post_on_shared_route_bypasses_verification(pool: PgPool) {
     let app = common::app_with_turnstile(pool, &stub_siteverify().await);
 

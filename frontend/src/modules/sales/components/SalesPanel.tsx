@@ -1,8 +1,8 @@
 import { useMemo, useState } from "react";
 
-import { ManagementTable } from "../../../shared/components/ManagementTable";
-import { currencyFromCents, formatOrderDate } from "../../../shared/formatters";
-import { useNotifications } from "../../../shared/notifications";
+import { ManagementTable } from "@/shared/components/ManagementTable";
+import { currencyFromCents, formatOrderDate } from "@/shared/formatters";
+import { useNotifications } from "@/shared/notifications";
 import type {
   SalesRecord,
   SalesStatus,

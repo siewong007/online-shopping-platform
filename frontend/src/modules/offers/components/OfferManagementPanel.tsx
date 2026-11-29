@@ -1,15 +1,15 @@
 import { useMemo, useState } from "react";
 
-import { ConfirmModal } from "../../../shared/components/ConfirmModal";
-import { ManagementTable } from "../../../shared/components/ManagementTable";
+import { ConfirmModal } from "@/shared/components/ConfirmModal";
+import { ManagementTable } from "@/shared/components/ManagementTable";
 import {
   RecordForm,
   type RecordFormErrors,
   type RecordFormField,
   RecordModal
-} from "../../../shared/components/RecordModal";
-import { currencyFromCents, formatOrderDate } from "../../../shared/formatters";
-import { useNotifications } from "../../../shared/notifications";
+} from "@/shared/components/RecordModal";
+import { currencyFromCents, formatOrderDate } from "@/shared/formatters";
+import { useNotifications } from "@/shared/notifications";
 import type {
   CreatePromotionInput,
   CreateVoucherInput,

@@ -1,11 +1,11 @@
-import { fallbackOrders } from "../../../data/fallback";
-import { deleteJson, fetchJson, postJson, putJson } from "../../../shared/api/http";
+import { fallbackOrders } from "@/data/fallback";
+import { deleteJson, fetchJson, postJson, putJson } from "@/shared/api/http";
 import {
   adminListPath,
   normalizePagedResponse,
   type AdminListParams,
   type PagedResponse
-} from "../../../shared/api/pagination";
+} from "@/shared/api/pagination";
 import type { CreateOrderInput, Order, UpdateOrderFulfillmentInput } from "../types";
 
 export function fetchOrders(params: AdminListParams = {}): Promise<PagedResponse<Order>> {

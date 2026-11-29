@@ -1,4 +1,4 @@
-import { postJson, turnstileHeaders } from "../../../shared/api/http";
+import { postJson, turnstileHeaders } from "@/shared/api/http";
 import type {
   CheckoutQuote,
   CheckoutQuoteInput,

@@ -79,10 +79,11 @@ Postgres runs on `localhost:5433` (user/pass/db: `project_depot`).
 To work on `/shop` or `/admin` locally, set `VITE_ENABLE_SHOP=true` and `VITE_ENABLE_ADMIN=true` in `frontend/.env`.  
 Optional: set `VITE_TURNSTILE_SITE_KEY` (`frontend/.env`) and `TURNSTILE_SECRET_KEY` (`backend/.env`) to enable Cloudflare Turnstile locally; leaving both blank keeps public forms fail-open.
 
-### 2. Apply Migrations & Run Services
+### 2. Apply Schema, Seed & Run Services
 
 ```bash
-make migrate        # Applies backend/migrations/*.sql idempotently via app_schema_migrations
+make migrate        # Applies backend/migrations/*.sql idempotently via deploy/migrate.sh
+make seed           # Applies backend/db/seed.sql idempotently (or use `make db-reset` for a fresh DB)
 make backend        # http://localhost:4000 (or cd backend && cargo run)
 ```
 

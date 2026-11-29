@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-import { useI18n } from "../../i18n/LanguageContext";
-import { acquireModalInert } from "../../shared/components/modalInert";
+import { useI18n } from "@/i18n/LanguageContext";
+import { acquireModalInert } from "@/shared/components/modalInert";
 import { JOB_LENSES } from "./jobLenses";
-import type { StorefrontSort } from "../../types";
+import type { StorefrontSort } from "@/types";
 import "./storefront.css";
 
 import {
@@ -27,7 +27,7 @@ import {
   ListingStockLine,
   ShopListingSkeletonRows,
   type StorefrontViewProps
-} from "./listing";
+} from "./ProductListing";
 
 export function StorefrontView({
   activeJobId,

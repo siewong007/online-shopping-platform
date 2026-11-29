@@ -169,6 +169,8 @@ jobs:
             --build-arg VITE_ENABLE_SHOP=false \
             --build-arg VITE_ENABLE_ADMIN=false \
             --build-arg VITE_ENABLE_DELIVERY=false \
+            --build-arg VITE_ENABLE_PURCHASE=true \
+            --build-arg VITE_ENABLE_CARD_PAY=false \
             --build-arg VITE_TURNSTILE_SITE_KEY=0x4AAAAAAExJ1ddYQ-cmc9DX \
             --label "org.opencontainers.image.revision=$DEPLOY_SHA" \
             --tag "online-shopping-staging-frontend:$DEPLOY_SHA" \
@@ -192,6 +194,7 @@ jobs:
           docker save "online-shopping-staging-frontend:$DEPLOY_SHA" | gzip -1 > "$bundle_dir/images/frontend.tar.gz"
 
           cp backend/migrations/*.sql "$bundle_dir/initdb/"
+          cp backend/db/seed.sql "$bundle_dir/initdb/seed.sql"
 
           while IFS=$'\t' read -r src target || [[ -n "$src" ]]; do
             [[ -n "$src" && -n "$target" ]] || continue
@@ -213,18 +216,10 @@ jobs:
           ls -lh "$bundle_path"
 
       - name: Configure pinned SSH access
-        shell: bash
-        env:
-          VPS_SSH_PRIVATE_KEY: ${{ secrets.VPS_SSH_PRIVATE_KEY }}
-        run: |
-          set -euo pipefail
-          test -n "$VPS_SSH_PRIVATE_KEY"
-          install -m 0600 /dev/null "$RUNNER_TEMP/vps-key"
-          printf '%s\n' "$VPS_SSH_PRIVATE_KEY" > "$RUNNER_TEMP/vps-key"
-          install -m 0600 /dev/null "$RUNNER_TEMP/vps-known-hosts"
-          printf '%s\n' "$VPS_HOST_KEY" > "$RUNNER_TEMP/vps-known-hosts"
-          ssh-keygen -lf "$RUNNER_TEMP/vps-known-hosts" \
-            | grep -Fq 'SHA256:HV6OszvuYmwmWRLEY7z7jm8GojWZJppJlDBHIhJVUxw'
+        uses: ./.github/actions/setup-vps-ssh
+        with:
+          private_key: ${{ secrets.VPS_SSH_PRIVATE_KEY }}
+          host_key: ${{ env.VPS_HOST_KEY }}
 
       - name: Verify protected VPS disk capacity
         shell: bash

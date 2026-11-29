@@ -1,8 +1,8 @@
 import { type MouseEvent, useEffect } from "react";
 
-import { useI18n } from "../../i18n/LanguageContext";
-import type { TranslationKey } from "../../i18n/translations";
-import { PublicSiteChrome } from "../../shared/components/PublicSiteChrome";
+import { useI18n } from "@/i18n/LanguageContext";
+import type { TranslationKey } from "@/i18n/translations";
+import { PublicSiteChrome } from "@/shared/components/PublicSiteChrome";
 import { getLegalDocument, type LegalSlug } from "./content";
 
 type LegalPageProps = {

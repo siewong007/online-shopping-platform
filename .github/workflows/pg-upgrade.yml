@@ -1,19 +1,23 @@
-# Manual PostgreSQL cluster upgrade on the production VPS (catalog-version
-# moves like 19beta1 -> 19beta3 that a normal deploy cannot perform).
+# Manual PostgreSQL cluster upgrade on the VPS (catalog-version moves like
+# 19beta1 -> 19beta3 that a normal deploy cannot perform).
 #
-# Runs scripts/upgrade-postgres-cluster.sh ON THE VPS from the currently
-# deployed release bundle (dry-run first), then flips the pinned engine tag in
-# Git in the same run so the next automated deploy converges instead of
-# crash-looping the new cluster. See docs/operations-runbook.md.
-#
-# Dispatch-only; shares the online-shopping-production concurrency group with
-# deploys, so it can never interleave with a release.
+# Parameterized by `environment` (`staging` or `production`, default `staging`)
+# so staging can be upgraded and verified before production, and production
+# upgrades never flip staging pins out from under staging's data volume.
 
 name: Upgrade Postgres cluster
 
 on:
   workflow_dispatch:
     inputs:
+      environment:
+        description: 'Target environment to upgrade'
+        required: true
+        type: choice
+        options:
+          - staging
+          - production
+        default: staging
       target_tag:
         description: 'Target postgres image tag'
         required: true
@@ -30,7 +34,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: online-shopping-production
+  group: online-shopping-${{ inputs.environment }}
   cancel-in-progress: false
 
 env:
@@ -43,6 +47,7 @@ jobs:
   guard:
     name: Confirm intent
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Check confirmation phrase and tag format
         env:
@@ -62,31 +67,27 @@ jobs:
             || { echo "from_tag and target_tag must differ: $TARGET_TAG" >&2; exit 1; }
 
   preflight:
-    name: Dry-run preflight on the VPS
+    name: Dry-run preflight on the VPS (${{ inputs.environment }})
     needs: guard
     runs-on: ubuntu-latest
-    # The VPS_SSH_PRIVATE_KEY secret is scoped to the "production"
-    # environment; without this declaration it resolves empty.
-    environment: production
+    timeout-minutes: 10
+    environment: ${{ inputs.environment }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Configure pinned SSH access
-        shell: bash
-        env:
-          VPS_SSH_PRIVATE_KEY: ${{ secrets.VPS_SSH_PRIVATE_KEY }}
-        run: |
-          set -euo pipefail
-          test -n "$VPS_SSH_PRIVATE_KEY"
-          install -m 0600 /dev/null "$RUNNER_TEMP/vps-key"
-          printf '%s\n' "$VPS_SSH_PRIVATE_KEY" > "$RUNNER_TEMP/vps-key"
-          install -m 0600 /dev/null "$RUNNER_TEMP/vps-known-hosts"
-          printf '%s\n' "$VPS_HOST_KEY" > "$RUNNER_TEMP/vps-known-hosts"
-          ssh-keygen -lf "$RUNNER_TEMP/vps-known-hosts" \
-            | grep -Fq 'SHA256:HV6OszvuYmwmWRLEY7z7jm8GojWZJppJlDBHIhJVUxw'
+        uses: ./.github/actions/setup-vps-ssh
+        with:
+          private_key: ${{ secrets.VPS_SSH_PRIVATE_KEY }}
+          host_key: ${{ env.VPS_HOST_KEY }}
 
       - name: Read-only preflight (DRY_RUN)
         shell: bash
         env:
           TARGET_TAG: ${{ inputs.target_tag }}
+          TARGET_ENV: ${{ inputs.environment }}
         run: |
           set -euo pipefail
           [[ "$TARGET_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] \
@@ -100,37 +101,52 @@ jobs:
             -o StrictHostKeyChecking=yes \
             -o "UserKnownHostsFile=$RUNNER_TEMP/vps-known-hosts" \
             "$VPS_USER@$VPS_HOST" \
-            bash -s -- "$TARGET_TAG" <<'REMOTE_EOF'
+            bash -s -- "$TARGET_TAG" "$TARGET_ENV" <<'REMOTE_EOF'
           set -euo pipefail
           target_tag="$1"
-          release="/opt/online-shopping/releases/$(cat /opt/online-shopping/current-tag)"
-          sudo DRY_RUN=1 bash "$release/upgrade-postgres-cluster.sh" "$target_tag"
+          target_env="$2"
+          if [[ "$target_env" == "staging" ]]; then
+            app_dir="/opt/online-shopping-staging"
+            release="/opt/online-shopping/releases/$(cat /opt/online-shopping/current-tag)"
+            sudo DRY_RUN=1 \
+              PGU_APP_DIR="$app_dir" \
+              PGU_COMPOSE_FILE="$app_dir/docker-compose.prod.yml" \
+              PGU_PROJECT_NAME="online-shopping-staging" \
+              PGU_CONTAINER="online-shopping-staging-db" \
+              bash "$release/upgrade-postgres-cluster.sh" "$target_tag"
+          else
+            release="/opt/online-shopping/releases/$(cat /opt/online-shopping/current-tag)"
+            sudo DRY_RUN=1 bash "$release/upgrade-postgres-cluster.sh" "$target_tag"
+          fi
           REMOTE_EOF
 
+      - name: Remove ephemeral SSH key
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/vps-key" "$RUNNER_TEMP/vps-known-hosts"
+
   upgrade:
-    name: Upgrade cluster (brief downtime)
+    name: Upgrade cluster (${{ inputs.environment }}, brief downtime)
     needs: preflight
     runs-on: ubuntu-latest
-    environment: production
+    timeout-minutes: 20
+    environment: ${{ inputs.environment }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Configure pinned SSH access
-        shell: bash
-        env:
-          VPS_SSH_PRIVATE_KEY: ${{ secrets.VPS_SSH_PRIVATE_KEY }}
-        run: |
-          set -euo pipefail
-          test -n "$VPS_SSH_PRIVATE_KEY"
-          install -m 0600 /dev/null "$RUNNER_TEMP/vps-key"
-          printf '%s\n' "$VPS_SSH_PRIVATE_KEY" > "$RUNNER_TEMP/vps-key"
-          install -m 0600 /dev/null "$RUNNER_TEMP/vps-known-hosts"
-          printf '%s\n' "$VPS_HOST_KEY" > "$RUNNER_TEMP/vps-known-hosts"
-          ssh-keygen -lf "$RUNNER_TEMP/vps-known-hosts" \
-            | grep -Fq 'SHA256:HV6OszvuYmwmWRLEY7z7jm8GojWZJppJlDBHIhJVUxw'
+        uses: ./.github/actions/setup-vps-ssh
+        with:
+          private_key: ${{ secrets.VPS_SSH_PRIVATE_KEY }}
+          host_key: ${{ env.VPS_HOST_KEY }}
 
       - name: Run the upgrade with automatic rollback
         shell: bash
         env:
           TARGET_TAG: ${{ inputs.target_tag }}
+          TARGET_ENV: ${{ inputs.environment }}
         run: |
           set -euo pipefail
           [[ "$TARGET_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] \
@@ -144,17 +160,35 @@ jobs:
             -o StrictHostKeyChecking=yes \
             -o "UserKnownHostsFile=$RUNNER_TEMP/vps-known-hosts" \
             "$VPS_USER@$VPS_HOST" \
-            bash -s -- "$TARGET_TAG" <<'REMOTE_EOF'
+            bash -s -- "$TARGET_TAG" "$TARGET_ENV" <<'REMOTE_EOF'
           set -euo pipefail
           target_tag="$1"
-          release="/opt/online-shopping/releases/$(cat /opt/online-shopping/current-tag)"
-          sudo bash "$release/upgrade-postgres-cluster.sh" "$target_tag" --yes
+          target_env="$2"
+          if [[ "$target_env" == "staging" ]]; then
+            app_dir="/opt/online-shopping-staging"
+            release="/opt/online-shopping/releases/$(cat /opt/online-shopping/current-tag)"
+            sudo \
+              PGU_APP_DIR="$app_dir" \
+              PGU_COMPOSE_FILE="$app_dir/docker-compose.prod.yml" \
+              PGU_PROJECT_NAME="online-shopping-staging" \
+              PGU_CONTAINER="online-shopping-staging-db" \
+              bash "$release/upgrade-postgres-cluster.sh" "$target_tag" --yes
+          else
+            release="/opt/online-shopping/releases/$(cat /opt/online-shopping/current-tag)"
+            sudo bash "$release/upgrade-postgres-cluster.sh" "$target_tag" --yes
+          fi
           REMOTE_EOF
 
+      - name: Remove ephemeral SSH key
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/vps-key" "$RUNNER_TEMP/vps-known-hosts"
+
   flip-pin:
-    name: Flip the pinned tag in Git
+    name: Flip pinned tag in Git (${{ inputs.environment }})
     needs: upgrade
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
@@ -162,40 +196,52 @@ jobs:
         with:
           ref: master
 
-      - name: Flip production postgres tag pin
+      - name: Flip postgres tag pin for ${{ inputs.environment }}
         id: flip
         shell: bash
         env:
           FROM_TAG: ${{ inputs.from_tag }}
           TARGET_TAG: ${{ inputs.target_tag }}
+          TARGET_ENV: ${{ inputs.environment }}
         run: |
           set -euo pipefail
           tag_re='^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
           [[ "$FROM_TAG" =~ $tag_re && "$TARGET_TAG" =~ $tag_re ]] \
             || { echo "Invalid Postgres tag inputs" >&2; exit 1; }
-          files="deploy/deploy.sh deploy/deploy-staging.sh \
-            deploy/docker-compose.prod.yml deploy/docker-compose.staging.yml \
-            docker-compose.yml \
-            .github/workflows/ci.yml .github/workflows/pg-upgrade.yml \
-            scripts/test-restore-atomicity.sh scripts/restore-proof.sh \
-            scripts/test-restore-proof-negative.sh README.md CLAUDE.md"
+          if [[ "$TARGET_ENV" == "staging" ]]; then
+            files="deploy/deploy-staging.sh deploy/docker-compose.staging.yml"
+          else
+            files="deploy/deploy.sh deploy/docker-compose.prod.yml docker-compose.yml \
+              .github/workflows/ci.yml .github/workflows/pg-upgrade.yml \
+              scripts/test-restore-atomicity.sh scripts/restore-proof.sh \
+              scripts/test-restore-proof-negative.sh README.md CLAUDE.md \
+              docs/operations-runbook.md docs/roadmap.md"
+          fi
           changed=0
           updated_files=()
           for f in $files; do
             [[ -f "$f" ]] || continue
-            if grep -Fq "postgres:${FROM_TAG}" "$f"; then
-              FILE="$f" FROM_TAG="$FROM_TAG" TARGET_TAG="$TARGET_TAG" python3 -c '
+            FILE="$f" FROM_TAG="$FROM_TAG" TARGET_TAG="$TARGET_TAG" python3 -c '
           import os, pathlib
           p = pathlib.Path(os.environ["FILE"])
-          src = "postgres:" + os.environ["FROM_TAG"]
-          dst = "postgres:" + os.environ["TARGET_TAG"]
-          p.write_text(p.read_text().replace(src, dst))
-          '
-              changed=1
-              updated_files+=("$f")
-            fi
+          src_img = "postgres:" + os.environ["FROM_TAG"]
+          dst_img = "postgres:" + os.environ["TARGET_TAG"]
+          src_pin = "POSTGRES_IMAGE_TAG=\"" + os.environ["FROM_TAG"] + "\""
+          dst_pin = "POSTGRES_IMAGE_TAG=\"" + os.environ["TARGET_TAG"] + "\""
+          src_health = "postgres_target: \"" + os.environ["FROM_TAG"] + "\""
+          dst_health = "postgres_target: \"" + os.environ["TARGET_TAG"] + "\""
+          text = p.read_text()
+          updated = text.replace(src_img, dst_img).replace(src_pin, dst_pin)
+          if p.name != "pg-upgrade.yml":
+            updated = updated.replace(src_health, dst_health)
+          if updated != text:
+            p.write_text(updated)
+            raise SystemExit(0)
+          raise SystemExit(1)
+          ' && { changed=1; updated_files+=("$f"); } || true
           done
-          if [[ -f "backend/src/modules/health/controller.rs" ]] && grep -Fq "postgres_target: \"${FROM_TAG}\"" backend/src/modules/health/controller.rs; then
+          if [[ "$TARGET_ENV" == "production" && -f "backend/src/modules/health/controller.rs" ]] \
+            && grep -Fq "postgres_target: \"${FROM_TAG}\"" backend/src/modules/health/controller.rs; then
             FROM_TAG="$FROM_TAG" TARGET_TAG="$TARGET_TAG" python3 -c '
           import os, pathlib
           p = pathlib.Path("backend/src/modules/health/controller.rs")
@@ -214,6 +260,7 @@ jobs:
         shell: bash
         env:
           TARGET_TAG: ${{ inputs.target_tag }}
+          TARGET_ENV: ${{ inputs.environment }}
           CHANGED_FILES: ${{ steps.flip.outputs.files }}
         run: |
           set -euo pipefail
@@ -221,16 +268,13 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           read -r -a files_arr <<< "$CHANGED_FILES"
           git add -- "${files_arr[@]}"
-          git commit -m "chore(deploy): complete the Postgres ${TARGET_TAG} move
-
-          Automated follow-up to the pg-upgrade workflow: the live cluster now
-          runs ${TARGET_TAG} (dump -> fresh initdb -> restore succeeded),
-          so the repository pins the same tag. Reverts the temporary hold from
-          f0016c6."
+          git commit -m "chore(deploy): complete ${TARGET_ENV} Postgres ${TARGET_TAG} move" \
+            -m "Automated follow-up to pg-upgrade (${TARGET_ENV}): the live cluster now runs ${TARGET_TAG} after dump -> fresh initdb -> restore succeeded."
           git push origin master
 
       - name: Report
         if: steps.flip.outputs.changed == '0'
         env:
           TARGET_TAG: ${{ inputs.target_tag }}
-        run: echo "Nothing to flip - Git already pins postgres:${TARGET_TAG}."
+          TARGET_ENV: ${{ inputs.environment }}
+        run: echo "Nothing to flip - Git already pins postgres:${TARGET_TAG} for ${TARGET_ENV}."

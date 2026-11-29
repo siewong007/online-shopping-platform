@@ -8,8 +8,8 @@ Goal: sync sales invoices, customers (debtors), and payment status from this pla
 
 **Already shipped in the codebase:**
 - **Catalogue CSV import**: `POST /api/admin/catalogue/import` (`backend/src/db/catalogue_import.rs`) imports AutoCount stock exports preserving `source_item_code`.
-- **E-Invoice schema fields**: migration `0018_invoice_einvoice_fields.sql` adds buyer TIN, registration/SST fields, and UOM/tax metadata on invoices.
-- **Invoice CSV Export MVP (Phase 1)**: migration `0019_invoice_autocount_export.sql` adds `exported_to_autocount_at`, and `POST /api/admin/invoices/autocount-export` (`backend/src/db/invoices.rs`) generates `autocount-invoices.csv` while marking exported invoices so re-exports do not double-post.
+- **E-Invoice schema fields**: consolidated schema (`backend/migrations/0001_schema.sql`) includes buyer TIN, registration/SST fields, and UOM/tax metadata on invoices.
+- **Invoice CSV Export MVP (Phase 1)**: `exported_to_autocount_at` on `invoices` and `POST /api/admin/invoices/autocount-export` (`backend/src/db/invoices/export.rs`) generate `autocount-invoices.csv` while marking exported invoices so re-exports do not double-post.
 
 ---
 
@@ -38,7 +38,7 @@ Goal: sync sales invoices, customers (debtors), and payment status from this pla
 ## 4. Integration Roadmap
 
 ### Phase 1 — Real Template Alignment (Follow-up)
-- Export the exact **"Import from Excel / CSV"** template from the business's live AutoCount installation and update `build_autocount_invoice_csv` in `backend/src/db/invoices.rs` to match exact column headers, date formats, and UOM/tax codes.
+- Export the exact **"Import from Excel / CSV"** template from the business's live AutoCount installation and update `build_autocount_invoice_csv` in `backend/src/db/invoices/export.rs` to match exact column headers, date formats, and UOM/tax codes.
 - Verify a real exported file imports cleanly with zero manual column edits and that re-running excludes already-exported invoices.
 
 ### Phase 2 — Automation (Pick ONE Branch After Phase 0)

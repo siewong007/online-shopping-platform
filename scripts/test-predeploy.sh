@@ -128,6 +128,8 @@ run_backup() {
     # Normalize CRLF; the source guard requires backup-env-parser.sh AND backup-capacity.sh NEXT
     # TO the copied deploy.sh (it cannot see the real repo layout).
     sed 's/\r$//' "$DEPLOY_SH" > "$CASE_TMP/deploy_clean.sh"
+    cp "$ROOT/deploy/deploy-lib.sh" "$CASE_TMP/deploy-lib.sh"
+    cp "$ROOT/deploy/migrate.sh" "$CASE_TMP/migrate.sh"
     cp "$ROOT/deploy/backup-env-parser.sh" "$CASE_TMP/backup-env-parser.sh"
     cp "$ROOT/deploy/backup-capacity.sh" "$CASE_TMP/backup-capacity.sh"
     # shellcheck disable=SC1090,SC1091

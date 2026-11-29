@@ -1,17 +1,13 @@
 import { type FormEvent, useMemo, useState } from "react";
 
-import { orderTotalCents } from "../../../app/adminHelpers";
-import { ConfirmModal } from "../../../shared/components/ConfirmModal";
-import { ManagementTable } from "../../../shared/components/ManagementTable";
-import {
-  RecordForm,
-  type RecordFormField,
-  RecordModal
-} from "../../../shared/components/RecordModal";
-import { currencyFromCents, formatOrderDate } from "../../../shared/formatters";
-import { useNotifications } from "../../../shared/notifications";
-import type { Order } from "../../orders/types";
-import type { SystemSetting } from "../../settings/types";
+import { orderTotalCents } from "@/app/adminHelpers";
+import { ConfirmModal } from "@/shared/components/ConfirmModal";
+import { ManagementTable } from "@/shared/components/ManagementTable";
+import { RecordForm, type RecordFormField, RecordModal } from "@/shared/components/RecordModal";
+import { currencyFromCents, formatOrderDate } from "@/shared/formatters";
+import { useNotifications } from "@/shared/notifications";
+import type { Order } from "@/modules/orders/types";
+import type { SystemSetting } from "@/modules/settings/types";
 import type {
   AutoCountExportInput,
   CreateInvoiceFromOrderInput,

@@ -1,0 +1,262 @@
+use axum::{
+    Router,
+    extract::DefaultBodyLimit,
+    middleware,
+    routing::{delete, get, post, put},
+};
+
+use crate::{
+    app_state::AppState,
+    modules::{
+        admin_users, audit, auth, catalog, customer_portal, dashboard, invoices, mfa, offers,
+        orders, payments, permissions, sales, settings, support,
+    },
+    rate_limit, turnstile,
+};
+
+use super::middleware as route_middleware;
+
+pub(super) fn router(state: &AppState) -> Router<AppState> {
+    let turnstile_layer = middleware::from_fn_with_state(state.clone(), turnstile::verify);
+    let rate_limit_layer = middleware::from_fn_with_state(state.clone(), rate_limit::limit);
+    let catalog_import_guard = middleware::from_fn_with_state(
+        state.clone(),
+        route_middleware::require_catalog_import_permission,
+    );
+    let product_image_import_guard = middleware::from_fn_with_state(
+        state.clone(),
+        route_middleware::require_product_image_import_permission,
+    );
+
+    Router::new()
+        .route(
+            "/api/admin/login",
+            post(auth::controller::login)
+                .route_layer(turnstile_layer)
+                .route_layer(rate_limit_layer.clone()),
+        )
+        .route(
+            "/api/admin/login/verify",
+            post(mfa::controller::login_verify).route_layer(rate_limit_layer.clone()),
+        )
+        .route("/api/admin/logout", post(auth::controller::logout))
+        .route(
+            "/api/admin/mfa/enrollment",
+            post(mfa::controller::begin_enrollment).route_layer(rate_limit_layer.clone()),
+        )
+        .route(
+            "/api/admin/mfa/enrollment/verify",
+            post(mfa::controller::confirm_enrollment).route_layer(rate_limit_layer.clone()),
+        )
+        .route(
+            "/api/admin/mfa/disable",
+            post(mfa::controller::disable_factor).route_layer(rate_limit_layer.clone()),
+        )
+        .route("/api/admin/mfa/status", get(mfa::controller::status))
+        .route("/api/admin/me", get(auth::controller::me))
+        .route(
+            "/api/admin/me/password",
+            put(admin_users::controller::change_own_password).route_layer(rate_limit_layer),
+        )
+        .route(
+            "/api/admin/users",
+            get(admin_users::controller::list_users).post(admin_users::controller::create_user),
+        )
+        .route(
+            "/api/admin/users/{user_id}",
+            put(admin_users::controller::update_profile),
+        )
+        .route(
+            "/api/admin/users/{user_id}/status",
+            put(admin_users::controller::set_active),
+        )
+        .route(
+            "/api/admin/users/{user_id}/password",
+            put(admin_users::controller::admin_reset_password),
+        )
+        .route(
+            "/api/admin/users/{user_id}/mfa",
+            delete(mfa::controller::admin_reset_user_mfa),
+        )
+        .route(
+            "/api/admin/dashboard",
+            get(dashboard::controller::admin_dashboard),
+        )
+        .route(
+            "/api/admin/audit-events",
+            get(audit::controller::admin_audit_events),
+        )
+        .route(
+            "/api/admin/support/conversations",
+            get(support::controller::admin_inbox),
+        )
+        .route(
+            "/api/admin/support/conversations/{conversation_id}",
+            put(support::controller::update_admin_conversation),
+        )
+        .route(
+            "/api/admin/support/conversations/{conversation_id}/messages",
+            get(support::controller::admin_thread).post(support::controller::post_admin_message),
+        )
+        .route(
+            "/api/admin/promotions",
+            get(offers::controller::admin_promotions).post(offers::controller::create_promotion),
+        )
+        .route(
+            "/api/admin/promotions/{promotion_id}",
+            put(offers::controller::update_promotion).delete(offers::controller::delete_promotion),
+        )
+        .route(
+            "/api/admin/vouchers",
+            get(offers::controller::admin_vouchers).post(offers::controller::create_voucher),
+        )
+        .route(
+            "/api/admin/vouchers/{voucher_id}",
+            put(offers::controller::update_voucher).delete(offers::controller::delete_voucher),
+        )
+        .route(
+            "/api/admin/orders",
+            get(orders::controller::admin_orders).post(orders::controller::admin_create_order),
+        )
+        .route(
+            "/api/admin/orders/{order_id}",
+            put(orders::controller::admin_update_order)
+                .delete(orders::controller::admin_delete_order),
+        )
+        .route(
+            "/api/admin/orders/{order_id}/fulfillment",
+            put(orders::controller::admin_update_order_fulfillment),
+        )
+        .route(
+            "/api/admin/payments",
+            get(payments::controller::admin_payments)
+                .post(payments::controller::admin_create_payment),
+        )
+        .route(
+            "/api/admin/payments/{payment_id}",
+            put(payments::controller::admin_update_payment)
+                .delete(payments::controller::admin_delete_payment),
+        )
+        .route("/api/admin/sales", get(sales::controller::admin_sales))
+        .route(
+            "/api/admin/sales/summary",
+            get(sales::controller::admin_sales_summary),
+        )
+        .route(
+            "/api/admin/sales/{order_id}",
+            put(sales::controller::admin_update_sales_details),
+        )
+        .route(
+            "/api/admin/sales/{order_id}/status",
+            put(sales::controller::admin_update_sales_status),
+        )
+        .route(
+            "/api/admin/invoices",
+            get(invoices::controller::admin_invoices),
+        )
+        .route(
+            "/api/admin/invoices/from-order/{order_id}",
+            post(invoices::controller::admin_create_invoice_from_order),
+        )
+        .route(
+            "/api/admin/invoices/autocount-export",
+            post(invoices::controller::admin_export_autocount_invoices),
+        )
+        .route(
+            "/api/admin/invoices/{invoice_id}",
+            put(invoices::controller::admin_update_invoice_billing),
+        )
+        .route(
+            "/api/admin/invoices/{invoice_id}/void",
+            post(invoices::controller::admin_void_invoice),
+        )
+        .route(
+            "/api/admin/invoices/{invoice_id}/payments",
+            post(invoices::controller::admin_record_invoice_payment),
+        )
+        .route(
+            "/api/admin/settings",
+            get(settings::controller::admin_settings),
+        )
+        .route(
+            "/api/admin/settings/{key}",
+            put(settings::controller::admin_update_setting),
+        )
+        .route(
+            "/api/admin/customer-portal",
+            get(customer_portal::controller::customer_portal_profiles)
+                .post(customer_portal::controller::create_customer_portal_profile),
+        )
+        .route(
+            "/api/admin/customer-portal/{profile_id}",
+            put(customer_portal::controller::update_customer_portal_profile)
+                .delete(customer_portal::controller::delete_customer_portal_profile),
+        )
+        .route(
+            "/api/admin/permissions",
+            get(permissions::controller::admin_permissions),
+        )
+        .route(
+            "/api/admin/roles",
+            post(permissions::controller::create_role),
+        )
+        .route(
+            "/api/admin/roles/{role_id}",
+            put(permissions::controller::update_role).delete(permissions::controller::delete_role),
+        )
+        .route(
+            "/api/admin/role-permissions",
+            put(permissions::controller::update_role_permission),
+        )
+        .route(
+            "/api/admin/categories",
+            post(catalog::controller::create_category),
+        )
+        .route(
+            "/api/admin/categories/{slug}",
+            put(catalog::controller::update_category).delete(catalog::controller::delete_category),
+        )
+        .route(
+            "/api/admin/catalog",
+            get(catalog::controller::admin_catalog),
+        )
+        .route(
+            "/api/admin/products",
+            post(catalog::controller::create_product),
+        )
+        .route(
+            "/api/admin/products/{product_id}",
+            put(catalog::controller::update_product).delete(catalog::controller::delete_product),
+        )
+        .route(
+            "/api/admin/products/{product_id}/stock",
+            put(catalog::controller::update_product_stock),
+        )
+        .route(
+            "/api/admin/catalogue/import",
+            // The full AutoCount export is ~1 MB of CSV, over Axum's 2 MB default once the
+            // catalogue grows; give this one route its own ceiling, gated by auth+RBAC before
+            // the body is buffered.
+            post(catalog::controller::import_catalogue)
+                .route_layer(catalog_import_guard)
+                .layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
+        .route(
+            "/api/admin/payments/activation-grants",
+            post(payments::controller::admin_create_activation_grant),
+        )
+        .route(
+            "/api/admin/payments/{payment_id}/reconcile",
+            post(payments::controller::admin_reconcile_payment),
+        )
+        .route(
+            "/api/admin/payments/{payment_id}/refund",
+            post(payments::controller::admin_refund_payment),
+        )
+        .route(
+            "/api/admin/catalogue/images/import",
+            post(catalog::controller::import_product_image_manifest)
+                .route_layer(product_image_import_guard)
+                .layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
+}

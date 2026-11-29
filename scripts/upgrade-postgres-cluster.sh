@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# One-shot PostgreSQL cluster upgrade for the online-shopping production stack
-# (ekowayhardware.com, Lightsail VPS). Moves the existing data cluster to a new
+# One-shot PostgreSQL cluster upgrade for the online-shopping stack
+# (ekowayhardware.com, AIC VPS). Moves the existing data cluster to a new
 # postgres image tag whose CATALOG_VERSION_NO differs from the one the cluster
 # was initialized with (e.g. 19beta1 -> 19beta3). A same-major catalog bump
 # refuses to start ("database files are incompatible with server"); the only

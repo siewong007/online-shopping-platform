@@ -1,9 +1,9 @@
 import { type FormEvent, useState } from "react";
 
-import { ApiError } from "../../../shared/api/http";
-import { TurnstileSlot, useTurnstile } from "../../../shared/components/TurnstileSlot";
-import { normalizeError } from "../../../shared/notifications";
-import "../../dashboard/admin.css";
+import { ApiError } from "@/shared/api/http";
+import { TurnstileSlot, useTurnstile } from "@/shared/components/TurnstileSlot";
+import { normalizeError } from "@/shared/notifications";
+import "@/modules/dashboard/admin.css";
 import type { AdminAuthPayload, AdminLoginInput, AdminLoginResponse } from "../types";
 
 type AdminLoginScreenProps = {

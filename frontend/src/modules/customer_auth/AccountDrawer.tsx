@@ -1,7 +1,7 @@
 import { type FormEvent, type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 
-import { fulfillmentLabel } from "../../app/utils";
-import { intlLocaleFor, useI18n } from "../../i18n/LanguageContext";
+import { fulfillmentLabel } from "@/app/utils";
+import { intlLocaleFor, useI18n } from "@/i18n/LanguageContext";
 import {
   confirmPasswordReset,
   fetchMe as fetchCustomerMe,
@@ -25,11 +25,11 @@ import {
   getCustomerAuthToken,
   setCustomerAuthToken,
   subscribeCustomerUnauthorized
-} from "../../shared/api/http";
-import { acquireModalInert } from "../../shared/components/modalInert";
-import { TurnstileSlot, useTurnstile } from "../../shared/components/TurnstileSlot";
-import { currencyFromCents, formatRelativeTime, parseApiTimestamp } from "../../shared/formatters";
-import { normalizeError } from "../../shared/notifications";
+} from "@/shared/api/http";
+import { acquireModalInert } from "@/shared/components/modalInert";
+import { TurnstileSlot, useTurnstile } from "@/shared/components/TurnstileSlot";
+import { currencyFromCents, formatRelativeTime, parseApiTimestamp } from "@/shared/formatters";
+import { normalizeError } from "@/shared/notifications";
 import type {
   CustomerLoginInput,
   CustomerMePayload,
@@ -39,7 +39,7 @@ import type {
   FulfillmentStatus,
   MembershipBenefitsPayload,
   MembershipPayload
-} from "../../types";
+} from "@/types";
 import type { PublicOffersPayload } from "../offers/types";
 
 type AccountDrawerProps = {

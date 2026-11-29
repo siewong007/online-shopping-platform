@@ -1,11 +1,11 @@
-import { fallbackInvoices } from "../../../data/fallback";
-import { fetchJson, postBlob, postJson, putJson } from "../../../shared/api/http";
+import { fallbackInvoices } from "@/data/fallback";
+import { fetchJson, postBlob, postJson, putJson } from "@/shared/api/http";
 import {
   adminListPath,
   normalizePagedResponse,
   type AdminListParams,
   type PagedResponse
-} from "../../../shared/api/pagination";
+} from "@/shared/api/pagination";
 import type {
   AutoCountExportInput,
   CreateInvoiceFromOrderInput,

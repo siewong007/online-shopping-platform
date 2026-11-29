@@ -10,7 +10,7 @@ async fn publish_seed_products(pool: &PgPool) {
         .expect("publish storefront test fixtures");
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn storefront_search_matches_name_and_description_case_insensitively(pool: PgPool) {
     publish_seed_products(&pool).await;
     let app = common::app(pool);
@@ -46,7 +46,7 @@ async fn storefront_search_matches_name_and_description_case_insensitively(pool:
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn storefront_price_bounds_are_inclusive(pool: PgPool) {
     publish_seed_products(&pool).await;
     let app = common::app(pool);
@@ -65,7 +65,7 @@ async fn storefront_price_bounds_are_inclusive(pool: PgPool) {
     assert_eq!(products[0]["name"], "Husky Heavy-Duty Storage Tote 2-Pack");
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn storefront_category_filter_narrows_results(pool: PgPool) {
     publish_seed_products(&pool).await;
     let app = common::app(pool);
@@ -84,7 +84,7 @@ async fn storefront_category_filter_narrows_results(pool: PgPool) {
     assert_eq!(products[0]["category_slug"], "paint");
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn storefront_no_matches_returns_empty_array_not_404(pool: PgPool) {
     publish_seed_products(&pool).await;
     let app = common::app(pool);
@@ -101,7 +101,7 @@ async fn storefront_no_matches_returns_empty_array_not_404(pool: PgPool) {
     assert_eq!(body["products"].as_array().unwrap().len(), 0);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn storefront_sort_price_asc_orders_ascending(pool: PgPool) {
     publish_seed_products(&pool).await;
     let app = common::app(pool);
@@ -125,7 +125,7 @@ async fn storefront_sort_price_asc_orders_ascending(pool: PgPool) {
     assert_eq!(prices, sorted);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn storefront_without_params_matches_previous_shape(pool: PgPool) {
     publish_seed_products(&pool).await;
     let app = common::app(pool);
@@ -137,7 +137,7 @@ async fn storefront_without_params_matches_previous_shape(pool: PgPool) {
     assert!(body["promotions"].as_array().is_some());
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn storefront_payload_includes_image_url(pool: PgPool) {
     publish_seed_products(&pool).await;
     let app = common::app(pool);
@@ -153,7 +153,7 @@ async fn storefront_payload_includes_image_url(pool: PgPool) {
     }));
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn storefront_excludes_products_without_positive_stock(pool: PgPool) {
     publish_seed_products(&pool).await;
     sqlx::query(
@@ -176,7 +176,7 @@ async fn storefront_excludes_products_without_positive_stock(pool: PgPool) {
     assert!(body["products"].as_array().unwrap().is_empty());
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn sitemap_lists_only_published_product_pages_and_static_routes(pool: PgPool) {
     publish_seed_products(&pool).await;
     // One fixture stays in stock, one is sold out: only the in-stock page may be listed.
@@ -212,7 +212,7 @@ async fn sitemap_lists_only_published_product_pages_and_static_routes(pool: PgPo
     assert!(!xml.contains("0</loc>"));
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn storefront_categories_param_filters_multiple_departments(pool: PgPool) {
     publish_seed_products(&pool).await;
     let app = common::app(pool);

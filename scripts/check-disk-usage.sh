@@ -21,10 +21,9 @@
 # 6 hours); every run still logs the current usage. Dropping back UNDER the threshold removes the
 # marker (auto-resolve), so the next crossing alerts immediately again.
 #
-# Like check-backup-health.sh, a bad condition exits nonzero so the systemd OnFailure=
-# online-shopping-backup-notify.service path fires too; that notifier is backup-worded by design
-# (it reads backup-status.json), and this script's own marker/journal/hook carry the precise
-# disk signal.
+# Unlike check-backup-health.sh, online-shopping-disk-usage.service deliberately omits OnFailure=
+# so disk alerts stay decoupled from backup-status.json; this script's own marker/journal/hook
+# carry the precise disk signal.
 #
 # The backup.env is read by the STRICT parser (never `source`d as shell code), and only when the
 # hook was not already provided via the DISK_HOOK environment (test override).

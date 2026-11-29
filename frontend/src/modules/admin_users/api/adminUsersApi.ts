@@ -1,5 +1,5 @@
-import { fallbackAdminUsers } from "../../../data/fallback";
-import { fetchJson, postJson, putJson, requestJson } from "../../../shared/api/http";
+import { fallbackAdminUsers } from "@/data/fallback";
+import { fetchJson, postJson, putJson, requestJson } from "@/shared/api/http";
 import type {
   AdminResetPasswordInput,
   AdminUser,

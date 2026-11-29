@@ -8,8 +8,8 @@ import {
   useState
 } from "react";
 
-import { ApiError } from "../../../shared/api/http";
-import { parseApiTimestamp } from "../../../shared/formatters";
+import { ApiError } from "@/shared/api/http";
+import { parseApiTimestamp } from "@/shared/formatters";
 import {
   fetchAdminSupportConversationThread,
   fetchAdminSupportConversations,

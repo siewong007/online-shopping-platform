@@ -5,7 +5,7 @@ use online_shopping_api::db;
 use serde_json::json;
 use sqlx::PgPool;
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn create_user_then_login_as_them_succeeds(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "team-admin", "secret123").await;
     let app = common::app(pool);
@@ -39,7 +39,7 @@ async fn create_user_then_login_as_them_succeeds(pool: PgPool) {
     assert_eq!(me_body["role"]["name"], "Fulfillment Lead");
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn deactivate_user_blocks_subsequent_requests(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "deactivate-admin", "secret123").await;
     common::create_admin(&pool, "Fulfillment Lead", "deactivate-target", "secret123").await;
@@ -81,7 +81,7 @@ async fn deactivate_user_blocks_subsequent_requests(pool: PgPool) {
     assert_eq!(blocked_status, StatusCode::UNAUTHORIZED);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn cannot_deactivate_the_only_active_super_admin(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "sole-super-admin", "secret123").await;
     let app = common::app(pool);
@@ -114,7 +114,7 @@ async fn cannot_deactivate_the_only_active_super_admin(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn concurrent_super_admin_deactivations_leave_one_active(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "concurrent-super-one", "secret123").await;
     common::create_admin(&pool, "Super Admin", "concurrent-super-two", "secret123").await;
@@ -163,7 +163,7 @@ async fn concurrent_super_admin_deactivations_leave_one_active(pool: PgPool) {
     assert_eq!(active_super_admins, 1);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn administrator_cannot_change_their_own_role(pool: PgPool) {
     let user_manager_role_id = sqlx::query_scalar::<_, i32>(
         r#"
@@ -333,7 +333,7 @@ async fn administrator_cannot_change_their_own_role(pool: PgPool) {
     assert_eq!(me_body["role"]["name"], "User Manager");
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn admin_reset_password_invalidates_existing_sessions(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "reset-admin", "secret123").await;
     common::create_admin(&pool, "Fulfillment Lead", "reset-target", "secret123").await;
@@ -380,7 +380,7 @@ async fn admin_reset_password_invalidates_existing_sessions(pool: PgPool) {
     assert_eq!(new_token.len(), 64);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn change_own_password_requires_current_password_then_invalidates_session(pool: PgPool) {
     common::create_admin(&pool, "Fulfillment Lead", "self-change", "secret123").await;
     let app = common::app(pool);
@@ -434,7 +434,7 @@ async fn change_own_password_requires_current_password_then_invalidates_session(
     assert_eq!(new_token.len(), 64);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn username_uniqueness_is_case_insensitive(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "case-admin", "secret123").await;
     let app = common::app(pool);

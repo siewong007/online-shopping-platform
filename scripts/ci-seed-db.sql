@@ -1,10 +1,10 @@
--- CI-only business data seed for the restore integration jobs (test-restore-atomicity.sh,
--- test-restore-proof-negative.sh, restore-proof.sh) so a restored target has real positive data
--- to prove parity against.
+-- CI-only business transaction fixture for the restore integration jobs (test-restore-atomicity.sh,
+-- test-restore-proof-negative.sh, restore-proof.sh) so a restored target has sample orders,
+-- accounts, and payments to prove parity against.
 --
--- The production migrations contain NO seed INSERTs (verified), so the CI source database is built
--- by: applying backend/migrations/*.sql -> creating app_schema_migrations -> inserting the ledger
--- rows -> running THIS file. It is a test fixture, never shipped or run in production.
+-- Schema migrations (`backend/migrations/*.sql`) contain pure DDL only; the CI source database
+-- applies `backend/migrations/*.sql` + `backend/db/seed.sql` via `deploy/migrate.sh`, then
+-- applies THIS test fixture. Never shipped or run in production.
 BEGIN;
 
 -- is_super_admin must be false for both: migration 0003's partial unique index

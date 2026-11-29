@@ -7,17 +7,17 @@ import {
   useState
 } from "react";
 
-import { intlLocaleFor, useI18n } from "../../../i18n/LanguageContext";
-import { parseApiTimestamp } from "../../../shared/formatters";
-import { TurnstileSlot, useTurnstile } from "../../../shared/components/TurnstileSlot";
-import { fetchMe as fetchCustomerMe } from "../../customer_auth/api/customerAuthApi";
+import { intlLocaleFor, useI18n } from "@/i18n/LanguageContext";
+import { parseApiTimestamp } from "@/shared/formatters";
+import { TurnstileSlot, useTurnstile } from "@/shared/components/TurnstileSlot";
+import { fetchMe as fetchCustomerMe } from "@/modules/customer_auth/api/customerAuthApi";
 import {
   ApiError,
   getCustomerAuthToken,
   getSupportAuthToken,
   setSupportAuthToken,
   subscribeSupportUnauthorized
-} from "../../../shared/api/http";
+} from "@/shared/api/http";
 import {
   closeSupportConversation,
   createSupportConversation,

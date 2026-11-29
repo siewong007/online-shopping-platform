@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { useI18n } from "../../i18n/LanguageContext";
+import { useI18n } from "@/i18n/LanguageContext";
 
 const SCRIPT_URL = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
 const SITE_KEY = import.meta.env.VITE_TURNSTILE_SITE_KEY ?? "";

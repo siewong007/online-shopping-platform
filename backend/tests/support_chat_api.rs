@@ -52,7 +52,7 @@ async fn register_customer(app: &Router, email: &str) -> Value {
     body
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn guest_can_create_send_and_resume_support_conversation(pool: PgPool) {
     let app = common::app(pool);
     let (token, created) = create_guest_conversation(
@@ -114,7 +114,7 @@ async fn guest_can_create_send_and_resume_support_conversation(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn support_session_is_scoped_to_its_own_conversation(pool: PgPool) {
     let app = common::app(pool);
     let (first_token, first) =
@@ -155,7 +155,7 @@ async fn support_session_is_scoped_to_its_own_conversation(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn permissioned_admin_can_reply_assign_and_change_status(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "support-admin", "secret123").await;
     let admin_id =
@@ -254,7 +254,7 @@ async fn permissioned_admin_can_reply_assign_and_change_status(pool: PgPool) {
     }));
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn read_only_support_admin_can_view_but_cannot_reply_or_update(pool: PgPool) {
     sqlx::query(
         r#"
@@ -351,7 +351,7 @@ async fn read_only_support_admin_can_view_but_cannot_reply_or_update(pool: PgPoo
     assert_eq!(guest_messages["messages"].as_array().map(Vec::len), Some(1));
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn admin_support_access_requires_authentication_and_permission(pool: PgPool) {
     common::create_admin(
         &pool,
@@ -384,7 +384,7 @@ async fn admin_support_access_requires_authentication_and_permission(pool: PgPoo
     assert_eq!(forbidden_status, StatusCode::FORBIDDEN);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn support_validation_and_closed_conversations_reject_invalid_messages(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "validation-admin", "secret123").await;
     let app = common::app(pool);
@@ -512,7 +512,7 @@ async fn support_validation_and_closed_conversations_reject_invalid_messages(poo
     assert_eq!(reopened_admin_message["author_kind"], "admin");
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn customer_admin_and_support_tokens_cannot_cross_authentication_boundaries(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "boundary-admin", "secret123").await;
     let app = common::app(pool.clone());
@@ -612,7 +612,7 @@ async fn customer_admin_and_support_tokens_cannot_cross_authentication_boundarie
     assert_eq!(expired_status, StatusCode::UNAUTHORIZED);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn stale_expected_status_cannot_reassign_or_overwrite_a_closed_conversation(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "race-admin", "secret123").await;
     let admin_id =
@@ -657,7 +657,7 @@ async fn stale_expected_status_cannot_reassign_or_overwrite_a_closed_conversatio
     assert_eq!(current.assigned_admin_user_id, None);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn support_inbox_paginates_only_when_more_results_exist(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "pagination-admin", "secret123").await;
     let app = common::app(pool.clone());
@@ -744,7 +744,7 @@ async fn support_inbox_paginates_only_when_more_results_exist(pool: PgPool) {
     assert!(second_page["next_cursor"].is_null());
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn initial_support_message_fetch_returns_latest_hundred_in_ascending_order(pool: PgPool) {
     let app = common::app(pool.clone());
     let (support_token, created) = create_guest_conversation(
@@ -791,7 +791,7 @@ async fn initial_support_message_fetch_returns_latest_hundred_in_ascending_order
     }));
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn support_conversation_creation_rate_limit_normalizes_guest_email(pool: PgPool) {
     let app = common::app(pool);
     for guest_email in [
@@ -821,7 +821,7 @@ async fn support_conversation_creation_rate_limit_normalizes_guest_email(pool: P
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn guest_support_message_rate_limit_allows_twenty_then_rejects_more(pool: PgPool) {
     let app = common::app(pool.clone());
     let (support_token, created) = create_guest_conversation(

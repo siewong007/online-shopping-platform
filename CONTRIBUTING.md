@@ -30,10 +30,10 @@ Follow the [Quick Start](./README.md#quick-start) in `README.md` to start Postgr
 - Keep shared types in `frontend/src/types.ts`, non-component helpers in `.ts` modules, and fallback storefront data working when the API is offline (`frontend/src/data/fallback.ts`).
 - Do not introduce Tailwind or a third-party UI/CSS framework without discussion; styling lives in `frontend/src/styles.css` and module stylesheets (`landing.css`, `storefront.css`, `admin.css`).
 
-### SQL (`backend/migrations/`)
-- Migrations are strictly **append-only**. Never edit an already-applied migration.
-- Check `ls backend/migrations/` for the current highest number and add `NNNN_<description>.sql`.
-- Apply locally with `make migrate` (tracks SHA-256 checksums in `app_schema_migrations`).
+### SQL (`backend/migrations/` & `backend/db/`)
+- Baseline schema lives in `backend/migrations/0001_schema.sql` (pure DDL only) and idempotent baseline seed data lives in `backend/db/seed.sql`.
+- Incremental schema changes are **append-only**: never edit an already-applied migration. Check `ls backend/migrations/` for the current highest number and add `NNNN_<description>.sql`.
+- Apply locally with `make migrate` (delegates to `deploy/migrate.sh`, tracking SHA-256 checksums in `app_schema_migrations`), `make seed` for reference data, or `make db-reset` for a clean rebuild.
 
 ## Verification Gates
 

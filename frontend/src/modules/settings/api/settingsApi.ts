@@ -1,5 +1,5 @@
-import { fallbackSystemSettings } from "../../../data/fallback";
-import { fetchJson, putJson } from "../../../shared/api/http";
+import { fallbackSystemSettings } from "@/data/fallback";
+import { fetchJson, putJson } from "@/shared/api/http";
 import type { SystemSetting, UpdateSystemSettingInput } from "../types";
 
 export function fetchSystemSettings(): Promise<SystemSetting[]> {

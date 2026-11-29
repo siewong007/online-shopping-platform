@@ -1,9 +1,9 @@
-import { deleteJson, fetchJson, postJson, putJson } from "../../../shared/api/http";
+import { deleteJson, fetchJson, postJson, putJson } from "@/shared/api/http";
 import {
   fallbackPromotions,
   fallbackPublicOffers,
   fallbackVouchers
-} from "../../../data/storefrontFallback";
+} from "@/data/storefrontFallback";
 import type {
   CreatePromotionInput,
   CreateVoucherInput,

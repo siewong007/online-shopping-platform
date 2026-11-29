@@ -1,5 +1,5 @@
-import { fallbackCatalog } from "../../../data/fallback";
-import { deleteJson, fetchJson, postJson, putJson, requestJson } from "../../../shared/api/http";
+import { fallbackCatalog } from "@/data/fallback";
+import { deleteJson, fetchJson, postJson, putJson, requestJson } from "@/shared/api/http";
 import type {
   AdminCatalogPayload,
   Category,

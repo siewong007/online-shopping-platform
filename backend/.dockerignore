@@ -1,6 +1,8 @@
 target
 .env
 .env.*
+migrations
+db
 tests
 .git
 *.log

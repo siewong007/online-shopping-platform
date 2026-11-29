@@ -45,7 +45,7 @@ async fn lookup_customer(
     .await
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn login_returns_token_bad_password_fails_and_me_reports_role(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "auth-admin", "secret123").await;
     let app = common::app(pool);
@@ -88,7 +88,7 @@ async fn login_attempt_with_ip(
     status
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn admin_login_locks_after_repeated_failures_even_with_correct_password(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "lock-admin", "secret123").await;
     let app = common::app(pool);
@@ -108,7 +108,7 @@ async fn admin_login_locks_after_repeated_failures_even_with_correct_password(po
     assert_eq!(other_ip_status, StatusCode::OK);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn admin_login_success_forgives_accumulated_failures(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "forgive-admin", "secret123").await;
     let app = common::app(pool);
@@ -146,7 +146,7 @@ async fn admin_login_success_forgives_accumulated_failures(pool: PgPool) {
     assert_eq!(fresh_ip_status, StatusCode::OK);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn admin_login_per_ip_cap_covers_unknown_username_grinding(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "target-admin", "secret123").await;
     let app = common::app(pool);
@@ -170,7 +170,7 @@ async fn admin_login_per_ip_cap_covers_unknown_username_grinding(pool: PgPool) {
     assert_eq!(other_ip_status, StatusCode::OK);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn settings_read_requires_token_and_permission(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "settings-admin", "secret123").await;
     common::create_admin(
@@ -214,7 +214,7 @@ async fn settings_read_requires_token_and_permission(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn catalog_mutation_respects_create_permission(pool: PgPool) {
     common::create_admin(
         &pool,
@@ -266,7 +266,7 @@ async fn catalog_mutation_respects_create_permission(pool: PgPool) {
     assert_eq!(forbidden_status, StatusCode::FORBIDDEN);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn catalog_crud_roundtrip_blocks_category_delete_with_products(pool: PgPool) {
     common::create_admin(&pool, "Catalog Specialist", "catalog-crud", "secret123").await;
     let app = common::app(pool);
@@ -372,7 +372,7 @@ async fn catalog_crud_roundtrip_blocks_category_delete_with_products(pool: PgPoo
     assert_eq!(delete_category_status, StatusCode::NO_CONTENT);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn product_image_url_scheme_is_validated_and_roundtrips(pool: PgPool) {
     common::create_admin(&pool, "Catalog Specialist", "catalog-image", "secret123").await;
     let app = common::app(pool);
@@ -525,7 +525,7 @@ async fn product_image_url_scheme_is_validated_and_roundtrips(pool: PgPool) {
     }));
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn product_image_manifest_checks_before_apply_and_records_history(pool: PgPool) {
     common::create_admin(&pool, "Catalog Specialist", "image-import", "secret123").await;
     let app = common::app(pool.clone());
@@ -605,7 +605,7 @@ async fn product_image_manifest_checks_before_apply_and_records_history(pool: Pg
     assert_eq!(applied, ("/product-images/img-001.webp".to_string(), 1, 1));
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn invoice_from_order_uses_invoice_prefix_and_sequence(pool: PgPool) {
     common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "invoice-admin", "secret123").await;
@@ -643,7 +643,7 @@ async fn invoice_from_order_uses_invoice_prefix_and_sequence(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn invoice_billing_validation_hardens_einvoice_fields(pool: PgPool) {
     common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "invoice-billing-admin", "secret123").await;
@@ -720,7 +720,7 @@ async fn invoice_billing_validation_hardens_einvoice_fields(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn autocount_export_downloads_csv_and_marks_invoices(pool: PgPool) {
     common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "autocount-admin", "secret123").await;
@@ -784,7 +784,7 @@ async fn autocount_export_downloads_csv_and_marks_invoices(pool: PgPool) {
     assert_eq!(second_status, StatusCode::BAD_REQUEST, "{second_body}");
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn fulfillment_status_flow_writes_history_and_advances_sales(pool: PgPool) {
     common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "fulfillment-admin", "secret123").await;
@@ -947,7 +947,7 @@ async fn fulfillment_status_flow_writes_history_and_advances_sales(pool: PgPool)
     assert_eq!(canceled_terminal_status, StatusCode::BAD_REQUEST);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn pickup_fulfillment_flow_completes_and_rejects_delivery_only_status(pool: PgPool) {
     common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "pickup-admin", "secret123").await;
@@ -1011,7 +1011,7 @@ async fn pickup_fulfillment_flow_completes_and_rejects_delivery_only_status(pool
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn canceled_order_can_no_longer_be_edited(pool: PgPool) {
     common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "edit-guard-admin", "secret123").await;
@@ -1051,7 +1051,7 @@ async fn canceled_order_can_no_longer_be_edited(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn cancelling_a_sale_also_cancels_fulfillment(pool: PgPool) {
     common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "sale-cancel-admin", "secret123").await;
@@ -1108,7 +1108,7 @@ async fn cancelling_a_sale_also_cancels_fulfillment(pool: PgPool) {
     assert_eq!(history_changed_by, "sale-cancel-admin");
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn public_customer_lookup_scopes_orders_by_email_case_insensitively(pool: PgPool) {
     common::publish_seed_products(&pool).await;
     let app = common::app(pool.clone());
@@ -1149,7 +1149,7 @@ async fn public_customer_lookup_scopes_orders_by_email_case_insensitively(pool: 
     assert!(orders[0]["items"][0]["product_id"].is_null());
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn public_customer_lookup_rejects_missing_blank_and_invalid_email(pool: PgPool) {
     let app = common::app(pool);
 
@@ -1186,7 +1186,7 @@ async fn public_customer_lookup_rejects_missing_blank_and_invalid_email(pool: Pg
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn public_customer_lookup_rejects_unmatched_email_and_order_id(pool: PgPool) {
     let app = common::app(pool);
 
@@ -1198,7 +1198,7 @@ async fn public_customer_lookup_rejects_unmatched_email_and_order_id(pool: PgPoo
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn public_customer_lookup_rejects_profile_only_customers_without_an_order(pool: PgPool) {
     let app = common::app(pool.clone());
 
@@ -1219,7 +1219,7 @@ async fn public_customer_lookup_rejects_profile_only_customers_without_an_order(
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn public_customer_lookup_supports_order_without_profile(pool: PgPool) {
     common::publish_seed_products(&pool).await;
     let app = common::app(pool.clone());
@@ -1244,7 +1244,7 @@ async fn public_customer_lookup_supports_order_without_profile(pool: PgPool) {
     assert_eq!(orders[0]["id"], order_id);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn public_customer_lookup_returns_only_the_ownership_proving_order(pool: PgPool) {
     common::publish_seed_products(&pool).await;
     let app = common::app(pool.clone());
@@ -1286,7 +1286,7 @@ async fn public_customer_lookup_returns_only_the_ownership_proving_order(pool: P
     assert_eq!(orders[0]["id"], created_order_ids[0]);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn public_customer_lookup_ignores_admin_token_for_scope(pool: PgPool) {
     common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "lookup-admin", "secret123").await;
@@ -1313,7 +1313,7 @@ async fn public_customer_lookup_ignores_admin_token_for_scope(pool: PgPool) {
     assert_ne!(orders[0]["id"], other_order_id);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn settings_update_roundtrip(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "settings-update", "secret123").await;
     let app = common::app(pool);
@@ -1345,7 +1345,7 @@ async fn settings_update_roundtrip(pool: PgPool) {
     assert_eq!(setting["value"], "Project Depot Test");
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn admin_shipping_rate_update_changes_checkout_quote(pool: PgPool) {
     common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "shipping-settings", "secret123").await;
@@ -1401,7 +1401,7 @@ async fn admin_shipping_rate_update_changes_checkout_quote(pool: PgPool) {
     assert_eq!(standard["shipping_cents"], 1099);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn settings_update_rejects_out_of_range_tax_rate(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "settings-tax", "secret123").await;
     let app = common::app(pool);
@@ -1418,7 +1418,7 @@ async fn settings_update_rejects_out_of_range_tax_rate(pool: PgPool) {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn settings_update_rejects_invalid_currency_code(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "settings-currency", "secret123").await;
     let app = common::app(pool);
@@ -1435,7 +1435,7 @@ async fn settings_update_rejects_invalid_currency_code(pool: PgPool) {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn settings_update_rejects_sequence_moving_backwards(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "settings-sequence", "secret123").await;
     let app = common::app(pool);
@@ -1462,7 +1462,7 @@ async fn settings_update_rejects_sequence_moving_backwards(pool: PgPool) {
     assert_eq!(backward_status, StatusCode::BAD_REQUEST, "{backward_body}");
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn concurrent_invoice_creation_allocates_distinct_sequential_numbers(pool: PgPool) {
     common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "invoice-race-admin", "secret123").await;
@@ -1505,7 +1505,7 @@ async fn concurrent_invoice_creation_allocates_distinct_sequential_numbers(pool:
     assert_ne!(first_body["invoice_number"], second_body["invoice_number"]);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn dashboard_live_metrics_reflect_orders_and_unpaid_invoices(pool: PgPool) {
     common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "metrics-admin", "secret123").await;
@@ -1555,7 +1555,7 @@ async fn dashboard_live_metrics_reflect_orders_and_unpaid_invoices(pool: PgPool)
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn audit_events_require_permission_and_record_mutations(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "audit-admin", "secret123").await;
 
@@ -1653,7 +1653,7 @@ async fn audit_events_require_permission_and_record_mutations(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn audit_log_failures_do_not_fail_mutations(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "audit-resilient-admin", "secret123").await;
     let app = common::app(pool.clone());
@@ -1686,7 +1686,7 @@ async fn audit_log_failures_do_not_fail_mutations(pool: PgPool) {
 // work and stay audited.
 // ---------------------------------------------------------------------------
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn admin_catalog_refresh_is_read_only_and_idempotent(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "refresh-admin", "secret123").await;
     let app = common::app(pool.clone());
@@ -1792,7 +1792,7 @@ async fn admin_catalog_refresh_is_read_only_and_idempotent(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn removed_supplier_sync_route_is_unavailable_and_cannot_mutate_stock(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "sync-route-admin", "secret123").await;
     let app = common::app(pool.clone());
@@ -1856,7 +1856,7 @@ async fn removed_supplier_sync_route_is_unavailable_and_cannot_mutate_stock(pool
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn manual_stock_adjustment_remains_functional_and_audited(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "stock-admin", "secret123").await;
     let app = common::app(pool.clone());
@@ -1927,7 +1927,7 @@ async fn manual_stock_adjustment_remains_functional_and_audited(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn admin_orders_record_channel_and_support_server_search(pool: PgPool) {
     common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "search-admin", "secret123").await;
@@ -1983,7 +1983,7 @@ async fn admin_orders_record_channel_and_support_server_search(pool: PgPool) {
     assert_eq!(web_items[0]["channel"], "web");
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn admin_session_idle_expiry_and_role_change_revoke_active_sessions(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "session-super", "secret123").await;
     common::create_admin(&pool, "Catalog Specialist", "session-staff", "secret123").await;

@@ -75,11 +75,9 @@ describe("admin catalog refresh is read-only", () => {
     ]);
   });
 
-  test("the admin API client exposes no supplier-sync mutation operation", async () => {
-    const api = await import("../../src/lib/api");
+  test("the admin catalog API client exposes no supplier-sync mutation operation", async () => {
     const catalogApi = await import("../../src/modules/catalog/api/catalogApi");
 
-    expect(api).not.toHaveProperty("supplierSync");
     expect(catalogApi).not.toHaveProperty("supplierSync");
   });
 });

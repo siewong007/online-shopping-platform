@@ -92,10 +92,12 @@ export FAKEBIN_DIR="$FAKEBIN"
 export APP_DIR="$DEPLOY_APP_DIR"
 export RELEASE_DIR="$TMP/release"
 
-# Source the real deploy.sh (LF-normalized; the parser and capacity/helper scripts are copied
-# next to it like a real install).
+# Source the real deploy.sh (LF-normalized; deploy-lib, migrate, parser and capacity helpers are
+# copied next to it like a real install).
 LF_DEPLOY="$TMP/deploy.sh"
 sed 's/\r$//' "$ROOT/deploy/deploy.sh" > "$LF_DEPLOY"
+cp "$ROOT/deploy/deploy-lib.sh" "$TMP/deploy-lib.sh"
+cp "$ROOT/deploy/migrate.sh" "$TMP/migrate.sh"
 cp "$ROOT/deploy/backup-env-parser.sh" "$TMP/backup-env-parser.sh"
 cp "$ROOT/deploy/backup-capacity.sh" "$TMP/backup-capacity.sh"
 # shellcheck disable=SC1090,SC1091,SC1094
@@ -387,6 +389,50 @@ expect_rc "predeploy_then_verify_lock_unlocked" 0 bash -c '
   verify_backup_components
 '
 assert_output "sequential_run_verifies" "ACTIVE and VERIFIED"
+
+# ------------------------------------------------------------------------------------------
+# Staging deploy & Caddy __STAGING_BASIC_AUTH_HASH__ placeholder substitution
+# ------------------------------------------------------------------------------------------
+STAGING_TMP="$TMP/staging"
+mkdir -p "$STAGING_TMP/app" "$STAGING_TMP/release/images" "$STAGING_TMP/release/initdb" "$STAGING_TMP/caddy"
+sed 's/\r$//' "$ROOT/deploy/deploy-staging.sh" > "$STAGING_TMP/deploy.sh"
+cp "$ROOT/deploy/deploy-lib.sh" "$STAGING_TMP/deploy-lib.sh"
+cp "$ROOT/deploy/migrate.sh" "$STAGING_TMP/migrate.sh"
+cp "$ROOT/deploy/release-components.staging.txt" "$STAGING_TMP/release/release-components.txt"
+while IFS=$'\t' read -r src target || [[ -n "$src" ]]; do
+  [[ -n "$src" && -n "$target" ]] || continue
+  cp "$ROOT/$src" "$STAGING_TMP/release/$target"
+done < "$STAGING_TMP/release/release-components.txt"
+touch "$STAGING_TMP/release/SHA256SUMS" \
+      "$STAGING_TMP/release/images/backend.tar.gz" \
+      "$STAGING_TMP/release/images/frontend.tar.gz" \
+      "$STAGING_TMP/release/initdb/0001_schema.sql"
+printf 'example-bcrypt-hash\n' > "$STAGING_TMP/app/basic-auth.hash"
+cat > "$STAGING_TMP/caddy/Caddyfile" <<'CADDY'
+# test caddyfile
+CADDY
+cat > "$FAKEBIN/caddy" <<'CADDYBIN'
+#!/usr/bin/env bash
+exit 0
+CADDYBIN
+chmod 0700 "$FAKEBIN/caddy"
+# shellcheck disable=SC2016
+expect_rc "staging_verify_and_caddy_hash_injection" 0 bash -c '
+  export DEPLOY_APP_DIR="'"$STAGING_TMP"'/app"
+  export DEPLOY_CADDY_LOCK_FILE="'"$STAGING_TMP"'/caddy.lock"
+  export PATH="'"$FAKEBIN"':$PATH"
+  source "'"$STAGING_TMP"'/deploy.sh"
+  RELEASE_DIR="'"$STAGING_TMP"'/release"
+  verify_release_payload "$RELEASE_DIR"
+  local_site="$APP_DIR/.staging-test.Caddyfile"
+  cp "$RELEASE_DIR/ekowayhardware-staging.Caddyfile" "$local_site"
+  HASH=$(tr -d "\r\n" < "$APP_DIR/basic-auth.hash")
+  site_content=$(<"$local_site")
+  [[ "$site_content" == *"__STAGING_BASIC_AUTH_HASH__"* ]]
+  replaced="${site_content//__STAGING_BASIC_AUTH_HASH__/$HASH}"
+  [[ "$replaced" != *"__STAGING_BASIC_AUTH_HASH__"* ]]
+  [[ "$replaced" == *"example-bcrypt-hash"* ]]
+'
 
 echo
 echo "PASS: $PASS  FAIL: $FAIL"

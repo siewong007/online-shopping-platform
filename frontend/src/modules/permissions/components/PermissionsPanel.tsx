@@ -1,13 +1,9 @@
 import { type FormEvent, useState } from "react";
 
-import { canManageRole } from "../../../app/adminHelpers";
-import { ConfirmModal } from "../../../shared/components/ConfirmModal";
-import {
-  RecordForm,
-  type RecordFormField,
-  RecordModal
-} from "../../../shared/components/RecordModal";
-import { useNotifications } from "../../../shared/notifications";
+import { canManageRole } from "@/app/adminHelpers";
+import { ConfirmModal } from "@/shared/components/ConfirmModal";
+import { RecordForm, type RecordFormField, RecordModal } from "@/shared/components/RecordModal";
+import { useNotifications } from "@/shared/notifications";
 import type {
   CreateRoleInput,
   PermissionsPayload,

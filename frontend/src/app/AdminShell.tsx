@@ -87,9 +87,57 @@ import {
   fulfillmentLabel
 } from "./utils";
 
-let adminApiPromise: Promise<typeof import("./adminApi")> | null = null;
+async function createAdminApi() {
+  const [
+    adminUsers,
+    audit,
+    auth,
+    catalog,
+    customer,
+    dashboard,
+    invoices,
+    offers,
+    adminOrders,
+    payments,
+    permissions,
+    sales,
+    settings
+  ] = await Promise.all([
+    import("@/modules/admin_users/api/adminUsersApi"),
+    import("@/modules/audit/api/auditApi"),
+    import("@/modules/auth/api/authApi"),
+    import("@/modules/catalog/api/catalogApi"),
+    import("@/modules/customer/api/customerApi"),
+    import("@/modules/dashboard/api/dashboardApi"),
+    import("@/modules/invoices/api/invoiceApi"),
+    import("@/modules/offers/api/offersApi"),
+    import("@/modules/orders/api/adminOrderApi"),
+    import("@/modules/payments/api/paymentApi"),
+    import("@/modules/permissions/api/permissionsApi"),
+    import("@/modules/sales/api/salesApi"),
+    import("@/modules/settings/api/settingsApi")
+  ]);
+
+  return {
+    ...adminUsers,
+    ...audit,
+    ...auth,
+    ...catalog,
+    ...customer,
+    ...dashboard,
+    ...invoices,
+    ...offers,
+    ...adminOrders,
+    ...payments,
+    ...permissions,
+    ...sales,
+    ...settings
+  };
+}
+
+let adminApiPromise: ReturnType<typeof createAdminApi> | null = null;
 function loadAdminApi() {
-  adminApiPromise ??= import("./adminApi");
+  adminApiPromise ??= createAdminApi();
   return adminApiPromise;
 }
 

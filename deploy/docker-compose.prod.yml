@@ -88,8 +88,10 @@ services:
       HITPAY_REDIRECT_URL: "https://ekowayhardware.com/shop?payment_return=hitpay"
       # Optional operator capabilities are forwarded from the environment/secrets.env when set.
       # Blank values preserve the current disabled behavior (email off, MFA key absent, payments
-      # in their default activation mode). TRUST_PROXY and RATE_LIMIT_PER_MINUTE fall back to the
-      # same defaults the backend applies when unset (true / 120).
+      # in their default activation mode). Backend defaults TRUST_PROXY and TRUST_CLOUDFLARE_HEADER
+      # to false when unset; Compose sets TRUST_PROXY=true for host Caddy and keeps
+      # TRUST_CLOUDFLARE_HEADER=false unless explicitly enabled in secrets.env. RATE_LIMIT_PER_MINUTE
+      # defaults to 120.
       SMTP_HOST: "${SMTP_HOST:-}"
       SMTP_PORT: "${SMTP_PORT:-587}"
       SMTP_USERNAME: "${SMTP_USERNAME:-}"
@@ -131,12 +133,12 @@ services:
     restart: unless-stopped
     init: true
     ports:
-      - "127.0.0.1:8082:80"
+      - "127.0.0.1:8082:8080"
     depends_on:
       backend:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost/health >/dev/null || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health >/dev/null || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 6
@@ -146,8 +148,6 @@ services:
     pids_limit: 128
     cap_drop:
       - ALL
-    cap_add:
-      - NET_BIND_SERVICE
     security_opt:
       - no-new-privileges:true
     stop_grace_period: 10s

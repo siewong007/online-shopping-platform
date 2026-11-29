@@ -1,5 +1,5 @@
-import type { Order } from "../../orders/types";
-import type { Payment, PaymentStatus } from "../../payments/types";
+import type { Order } from "@/modules/orders/types";
+import type { Payment, PaymentStatus } from "@/modules/payments/types";
 
 export type Priority = "High" | "Medium" | "Normal" | "Resolved";
 

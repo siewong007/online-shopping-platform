@@ -1,5 +1,5 @@
-import { fallbackPermissions } from "../../../data/fallback";
-import { deleteJson, fetchJson, postJson, putJson } from "../../../shared/api/http";
+import { fallbackPermissions } from "@/data/fallback";
+import { deleteJson, fetchJson, postJson, putJson } from "@/shared/api/http";
 import type {
   CreateRoleInput,
   PermissionsPayload,

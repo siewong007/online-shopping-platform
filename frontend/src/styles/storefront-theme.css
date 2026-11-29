@@ -1,0 +1,547 @@
+/* ---------- Ekoway storefront theme (unified with 3a Worklist tokens) ---------- */
+.storefront-shell {
+  --page: #f5f2ec;
+  --surface: #fffefb;
+  --surface-soft: #fbf9f4;
+  --soft: #fbf9f4;
+  --ink: #17191a;
+  --muted: #55584f;
+  --line: #e4dfd5;
+  --line-strong: #c9c2b4;
+  --orange: #14342a;
+  --orange-deep: #14342a;
+  --orange-soft: #f5f2ec;
+  --green: #2a6a50;
+  --green-deep: #14342a;
+  --green-soft: #ebf3ee;
+  --gold: #9a5b13;
+  --success: #2a6a50;
+  --warn: #9a5b13;
+  --danger: #b42318;
+  --charcoal: #17191a;
+  --charcoal-soft: #fbf9f4;
+  --sand: #f5f2ec;
+  --shadow: none;
+  --display: Archivo, "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+
+  background: var(--page);
+  color: var(--ink);
+  font-family: var(--body);
+  min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+}
+
+.storefront-shell .lang-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  font-weight: 700;
+  font-size: 12px;
+  letter-spacing: 0.08em;
+}
+
+.storefront-shell .lang-toggle [data-lang] {
+  cursor: pointer;
+  color: var(--muted);
+  background: none;
+  border: none;
+  font: inherit;
+  padding: 3px 2px;
+  transition: color 0.3s;
+}
+
+.storefront-shell .lang-toggle [data-lang]:hover {
+  color: var(--ink);
+}
+
+.storefront-shell .lang-toggle [data-lang].on {
+  color: var(--ink);
+}
+
+.storefront-shell .lang-toggle .sep {
+  color: var(--line);
+  cursor: default;
+}
+
+/* ---------- Shop: department chip bar ---------- */
+.dept-chip-bar {
+  width: min(1280px, calc(100% - 2rem));
+  margin: 0 auto;
+  display: flex;
+  gap: 0.5rem;
+  overflow-x: auto;
+  padding: 0.6rem 0 0.9rem;
+  scrollbar-width: none;
+}
+
+.dept-chip-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.dept-chip {
+  flex: 0 0 auto;
+  padding: 0.5rem 0.9rem;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  font-weight: 700;
+  font-size: 0.88rem;
+  color: var(--ink);
+  transition: all 0.12s;
+}
+
+.dept-chip:hover {
+  border-color: var(--green);
+  color: var(--green);
+}
+
+.dept-chip--on {
+  background: var(--green);
+  border-color: var(--green);
+  color: #fff;
+}
+
+/* ---------- Shop: toolbar ---------- */
+.shop-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
+}
+
+.shop-toolbar-count {
+  font-weight: 800;
+  font-size: 0.95rem;
+}
+
+.shop-toolbar-spacer {
+  flex: 1;
+}
+
+.filters-toggle {
+  display: none;
+}
+
+.shop-sort {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+  font-weight: 700;
+}
+
+.shop-sort select {
+  border: 1.5px solid var(--line-strong);
+  border-radius: 8px;
+  padding: 0.5rem 0.6rem;
+  background: var(--surface);
+  font-weight: 700;
+  font: inherit;
+  color: var(--ink);
+}
+
+.view-toggle {
+  display: inline-flex;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.view-toggle button {
+  width: 2.4rem;
+  height: 2.4rem;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  background: var(--surface);
+  font-size: 1.05rem;
+}
+
+.view-toggle button.on {
+  background: var(--ink);
+  color: #fff;
+}
+
+.active-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  width: 100%;
+}
+
+.fchip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.3rem 0.3rem 0.3rem 0.6rem;
+  background: var(--green-soft);
+  color: var(--green-deep);
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.fchip i {
+  font-style: normal;
+  width: 16px;
+  height: 16px;
+  display: grid;
+  place-items: center;
+  background: rgba(21, 63, 40, 0.14);
+  border-radius: 50%;
+  font-size: 0.75rem;
+}
+
+.fchip:hover i {
+  background: var(--green);
+  color: #fff;
+}
+
+.clear-all-link {
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: var(--orange-deep);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+/* ---------- Shop: sidebar + grid layout ---------- */
+.shop-grid-layout {
+  display: grid;
+  grid-template-columns: 15.5rem 1fr;
+  gap: 1.6rem;
+  align-items: start;
+}
+
+.shop-sidebar {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  padding: 1.1rem;
+  display: grid;
+  gap: 1.15rem;
+  align-self: start;
+  position: sticky;
+  top: 1rem;
+}
+
+.shop-sidebar-mobilehead {
+  display: none;
+}
+
+.fgroup h4 {
+  font-family: var(--worklist-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--worklist-ink-4);
+  margin-bottom: 0.6rem;
+}
+
+.opts {
+  display: grid;
+  gap: 0.15rem;
+}
+
+.opts--scroll {
+  max-height: 13.5rem;
+  overflow: auto;
+  padding-right: 0.2rem;
+}
+
+.opt {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-height: 2.25rem;
+  padding: 0.32rem 0.45rem;
+  border-radius: 0;
+  font-size: 0.875rem;
+  color: var(--worklist-ink);
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.opt:hover {
+  background: var(--worklist-well);
+}
+
+.opt input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--worklist-green-deep);
+  flex-shrink: 0;
+}
+
+.presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.65rem;
+}
+
+.preset {
+  padding: 0.4rem 0.7rem;
+  border: 1px solid var(--worklist-control-line);
+  border-radius: 0;
+  font-size: 0.8rem;
+  font-weight: 500;
+  background: var(--worklist-surface);
+  color: var(--worklist-ink);
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.preset:hover {
+  border-color: var(--worklist-green-deep);
+}
+
+.preset--on {
+  background: var(--worklist-green-deep);
+  border-color: var(--worklist-green-deep);
+  color: var(--worklist-ground);
+}
+
+.price-inputs {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.price-inputs label {
+  flex: 1;
+  display: grid;
+  gap: 0.3rem;
+  font-family: var(--worklist-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--worklist-ink-4);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.price-inputs input {
+  border: 1px solid var(--worklist-control-line);
+  border-radius: 0;
+  padding: 0.48rem 0.6rem;
+  background: var(--worklist-well);
+  width: 100%;
+  font: inherit;
+  font-family: var(--worklist-mono);
+  font-size: 0.875rem;
+  color: var(--worklist-ink);
+}
+
+.price-inputs input:focus {
+  outline: none;
+  border-color: var(--worklist-green-deep);
+  background: var(--worklist-surface);
+}
+
+/* ---------- Shop: product card additions (rating, availability, list view) ---------- */
+.product-visual {
+  border: 0;
+  cursor: pointer;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+}
+
+.star-rating {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.78rem;
+  color: var(--gold);
+}
+
+.star-rating b {
+  color: var(--ink);
+  font-size: 0.78rem;
+}
+
+.star-rating span {
+  color: var(--muted);
+}
+
+.star-rating--empty {
+  color: var(--muted);
+  font-weight: 700;
+}
+
+.avail {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.avail i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.avail--in {
+  color: var(--success);
+}
+.avail--in i {
+  background: var(--success);
+}
+.avail--low {
+  color: var(--warn);
+}
+.avail--low i {
+  background: var(--warn);
+}
+.avail--out {
+  color: var(--danger);
+}
+.avail--out i {
+  background: var(--danger);
+}
+
+.product-card .btn--add {
+  background: var(--orange);
+  box-shadow: 0 4px 12px rgba(249, 99, 2, 0.24);
+}
+
+.product-card .btn--add:hover:not(:disabled) {
+  background: var(--orange-deep);
+}
+
+.product-card .btn--add:disabled {
+  background: var(--surface);
+  color: var(--muted);
+  border: 1.5px solid var(--line-strong);
+}
+
+.product-name-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.product-name-link:hover {
+  color: var(--orange-deep);
+}
+
+.product-grid--list {
+  grid-template-columns: 1fr;
+}
+
+.product-grid--list .product-card {
+  grid-template-columns: 12rem 1fr;
+  grid-template-rows: auto;
+}
+
+.product-grid--list .product-topline {
+  grid-column: 1 / -1;
+}
+
+.product-grid--list .product-visual {
+  min-height: 8rem;
+}
+
+.product-grid--list .product-card footer {
+  grid-column: 2;
+}
+
+/* ---------- Shop: footer (aligned with 3a Worklist shell & tokens) ---------- */
+.shop-footer {
+  margin-top: 3rem;
+  background: var(--worklist-green-deep);
+  color: var(--worklist-ground);
+  border-top: 1px solid rgba(245, 242, 236, 0.14);
+  font-family: var(--worklist-sans);
+}
+
+.shop-footer-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) repeat(4, minmax(0, 1fr));
+  gap: 2rem;
+  padding: 2.5rem 36px 2rem;
+  max-width: 1440px;
+  margin-inline: auto;
+}
+
+.shop-footer h4 {
+  color: var(--worklist-green-on-dark);
+  font-family: var(--worklist-mono);
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  margin-bottom: 0.85rem;
+  font-weight: 500;
+}
+
+.shop-footer a,
+.shop-footer li,
+.shop-footer p {
+  color: var(--worklist-green-on-dark-muted);
+  font-size: 0.875rem;
+  line-height: 1.85;
+}
+
+.shop-footer a {
+  transition: color 140ms ease;
+}
+
+.shop-footer a:hover {
+  color: var(--worklist-ground);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.shop-footer ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.shop-footer-brand .fbrand {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  margin-bottom: 0.85rem;
+}
+
+.shop-footer-brand .ekoway-mark.compact {
+  width: 2.4rem;
+  height: 2.4rem;
+  border-radius: 0;
+  border: 1px solid rgba(245, 242, 236, 0.24);
+  box-shadow: none;
+}
+
+.shop-footer-brand .fbrand strong {
+  color: var(--worklist-ground);
+  font-family: var(--worklist-display);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  font-size: 1.125rem;
+}
+
+.shop-footer-copy {
+  border-top: 1px solid rgba(245, 242, 236, 0.14);
+  padding: 1rem 36px;
+  max-width: 1440px;
+  margin-inline: auto;
+  font-family: var(--worklist-mono);
+  font-size: 0.75rem;
+  color: var(--worklist-green-on-dark);
+  text-align: left;
+}

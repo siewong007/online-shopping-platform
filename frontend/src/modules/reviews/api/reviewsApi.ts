@@ -1,4 +1,4 @@
-import { postJson, requestJson, turnstileHeaders } from "../../../shared/api/http";
+import { postJson, requestJson, turnstileHeaders } from "@/shared/api/http";
 import type { CreateReviewInput, ProductDetailPayload, ProductReview } from "../types";
 
 export function fetchProductDetail(productId: number): Promise<ProductDetailPayload> {

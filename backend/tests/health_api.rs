@@ -41,51 +41,47 @@ async fn readiness_fails_closed_when_shipping_schema_is_missing(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn repair_migration_restores_baselined_schema_without_enabling_shipping(pool: PgPool) {
-    sqlx::raw_sql(
-        r#"
-        DROP TABLE shipping_service_rates;
-        DROP TABLE shipping_services;
-        DROP TABLE order_shipping_addresses;
-        DROP TABLE shipment_events;
-        DROP TABLE shipments;
-        DROP TABLE admin_mfa_recovery_codes;
-        DROP TABLE admin_mfa_challenges;
-        DROP TABLE admin_mfa_factors;
-        DROP TABLE customer_mfa_recovery_codes;
-        DROP TABLE customer_mfa_challenges;
-        DROP TABLE customer_mfa_factors;
-        ALTER TABLE products DROP COLUMN shipping_class;
-        ALTER TABLE order_sales_meta DROP COLUMN shipping_cents;
-        ALTER TABLE customer_sessions
-            DROP COLUMN user_agent,
-            DROP COLUMN last_seen_at,
-            DROP COLUMN mfa_verified_at;
-        ALTER TABLE admin_sessions DROP COLUMN mfa_verified_at;
-        "#,
-    )
-    .execute(&pool)
-    .await
-    .expect("reproduce the production baseline drift");
+async fn seed_script_is_idempotent_and_keeps_shipping_disabled(pool: PgPool) {
+    let seed_sql = include_str!("../db/seed.sql");
+    sqlx::raw_sql(seed_sql)
+        .execute(&pool)
+        .await
+        .expect("apply consolidated seed script");
+    sqlx::raw_sql(seed_sql)
+        .execute(&pool)
+        .await
+        .expect("re-applying consolidated seed script must be idempotent");
 
-    sqlx::raw_sql(include_str!(
-        "../migrations/0034_repair_preledger_schema.sql"
-    ))
-    .execute(&pool)
-    .await
-    .expect("apply the forward repair migration");
-
-    let shipping_service_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM shipping_services")
+    let role_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM roles")
         .fetch_one(&pool)
         .await
-        .expect("count repaired shipping services");
+        .expect("count seeded roles");
+    let product_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM products")
+        .fetch_one(&pool)
+        .await
+        .expect("count seeded products");
+    let active_shipping_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM shipping_services WHERE is_active = TRUE")
+            .fetch_one(&pool)
+            .await
+            .expect("count active shipping services");
     let shipping_rate_count: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM shipping_service_rates")
             .fetch_one(&pool)
             .await
-            .expect("count repaired shipping rates");
-    assert_eq!(shipping_service_count, 0);
-    assert_eq!(shipping_rate_count, 0);
+            .expect("count seeded shipping rates");
+    let enabled_delivery_settings: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM system_settings WHERE key IN ('shipping.standard.enabled', 'shipping.express.enabled') AND value <> 'false'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("count enabled delivery settings");
+
+    assert_eq!(role_count, 4);
+    assert_eq!(product_count, 8);
+    assert_eq!(active_shipping_count, 0);
+    assert_eq!(shipping_rate_count, 5);
+    assert_eq!(enabled_delivery_settings, 0);
 
     let app = common::app(pool);
     let (status, body) = common::request(app, Method::GET, "/api/health", None, None).await;

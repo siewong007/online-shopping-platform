@@ -1,7 +1,7 @@
 import { type MouseEvent, type ReactNode } from "react";
 
-import { LangToggle, useI18n } from "../../i18n/LanguageContext";
-import type { LegalSlug } from "../../modules/legal/content";
+import { LangToggle, useI18n } from "@/i18n/LanguageContext";
+import type { LegalSlug } from "@/modules/legal/content";
 import { EkowayMark } from "./EkowayMark";
 
 function isPlainLeftClick(event: MouseEvent<HTMLAnchorElement>): boolean {

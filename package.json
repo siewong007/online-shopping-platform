@@ -12,12 +12,16 @@
     "format": "cd backend && cargo fmt && cd ../frontend && bun run format",
     "format:check": "cd backend && cargo fmt --check && cd ../frontend && bun run format:check",
     "typecheck": "cd backend && cargo check --all-targets && cd ../frontend && bun run typecheck",
-    "test": "cd backend && cargo test && cd ../frontend && bun run test",
+    "test": "cd backend && DATABASE_URL=${DATABASE_URL:-postgres://project_depot:project_depot@localhost:5433/project_depot} cargo test && cd ../frontend && bun run test",
     "build": "cd backend && cargo build && cd ../frontend && bun run build"
   },
   "lint-staged": {
-    "backend/**/*.rs": "sh -c 'cd backend && cargo fmt --check'",
-    "frontend/{src,tests}/**/*.{ts,tsx}": [
+    "backend/**/*.rs": "sh -c 'rustfmt --edition 2024 --check \"$@\"' --",
+    "{frontend/src,frontend/tests}/**/*.{ts,tsx}": [
+      "sh -c 'cd frontend && bunx eslint --fix \"$@\"' --",
+      "sh -c 'cd frontend && bunx prettier --write \"$@\"' --"
+    ],
+    "frontend/vite.config.ts": [
       "sh -c 'cd frontend && bunx eslint --fix \"$@\"' --",
       "sh -c 'cd frontend && bunx prettier --write \"$@\"' --"
     ],

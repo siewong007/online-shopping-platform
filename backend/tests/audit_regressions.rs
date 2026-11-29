@@ -5,7 +5,7 @@ use online_shopping_api::models::AdminLoginResponse;
 use serde_json::json;
 use sqlx::PgPool;
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn non_super_admin_rbac_escalation_and_self_password_reset_blocked(pool: PgPool) {
     common::create_admin(&pool, "Store Manager", "manager-actor", "manager-pass-1").await;
     let app = common::app(pool.clone());
@@ -90,7 +90,7 @@ async fn non_super_admin_rbac_escalation_and_self_password_reset_blocked(pool: P
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn admin_login_and_me_include_db_permission_pages(pool: PgPool) {
     let _variant_check = std::marker::PhantomData::<AdminLoginResponse>;
     common::create_admin(&pool, "Catalog Specialist", "cat-spec", "catalog-pass-1").await;
@@ -138,7 +138,7 @@ async fn admin_login_and_me_include_db_permission_pages(pool: PgPool) {
     assert_eq!(me_body["pages"], login_body["pages"]);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn sales_status_paid_requires_payment_and_cancel_restores_stock_and_offers(pool: PgPool) {
     common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "sales-guard-admin", "secret123").await;
@@ -244,7 +244,7 @@ async fn sales_status_paid_requires_payment_and_cancel_restores_stock_and_offers
     assert_eq!(redemption_count, 0);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn sales_details_update_does_not_double_count_offer_discounts(pool: PgPool) {
     common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "sales-disc-admin", "secret123").await;
@@ -346,7 +346,7 @@ async fn sales_details_update_does_not_double_count_offer_discounts(pool: PgPool
     assert_eq!(save2_body["discount_cents"], 1500);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn checkout_rejects_unpublished_product(pool: PgPool) {
     sqlx::query("UPDATE products SET featured = FALSE, stock_quantity = 10 WHERE id = 1")
         .execute(&pool)
@@ -369,7 +369,7 @@ async fn checkout_rejects_unpublished_product(pool: PgPool) {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn delivery_invoice_persists_shipping_adds_delivery_line_seeds_payments_and_escapes_csv(
     pool: PgPool,
 ) {
@@ -482,7 +482,7 @@ async fn delivery_invoice_persists_shipping_adds_delivery_line_seeds_payments_an
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn account_register_does_not_hijack_existing_guest_portal_profile(pool: PgPool) {
     common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "hijack-guard-admin", "secret123").await;
@@ -558,7 +558,7 @@ async fn account_register_does_not_hijack_existing_guest_portal_profile(pool: Pg
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn customer_lookup_hides_profile_when_unpaid_and_exposes_total_cents(pool: PgPool) {
     common::publish_seed_products(&pool).await;
     let app = common::app(pool.clone());
@@ -617,7 +617,7 @@ async fn customer_lookup_hides_profile_when_unpaid_and_exposes_total_cents(pool:
     assert_eq!(lookup_paid_body["orders"][0]["total_cents"], total_cents);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn discount_flip_resets_paid_status_voided_invoice_reissues_and_image_dry_run_writes_nothing(
     pool: PgPool,
 ) {

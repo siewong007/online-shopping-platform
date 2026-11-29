@@ -1,9 +1,9 @@
 import { useEffect, useRef, type MouseEvent } from "react";
 
-import { LangToggle, useI18n } from "../../i18n/LanguageContext";
-import { EkowayMark } from "../../shared/components/EkowayMark";
-import { PublicSiteChrome } from "../../shared/components/PublicSiteChrome";
-import type { Category, StorefrontPayload } from "../../types";
+import { LangToggle, useI18n } from "@/i18n/LanguageContext";
+import { EkowayMark } from "@/shared/components/EkowayMark";
+import { PublicSiteChrome } from "@/shared/components/PublicSiteChrome";
+import type { Category, StorefrontPayload } from "@/types";
 import type { LegalSlug } from "../legal/content";
 import { localizeCategoryName } from "./helpers";
 import "./storefront.css";

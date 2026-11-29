@@ -1,5 +1,5 @@
-import { fallbackPayments } from "../../../data/fallback";
-import { deleteJson, fetchJson, postJson, putJson } from "../../../shared/api/http";
+import { fallbackPayments } from "@/data/fallback";
+import { deleteJson, fetchJson, postJson, putJson } from "@/shared/api/http";
 import type {
   CreatePaymentInput,
   GatewayReconciliationResult,

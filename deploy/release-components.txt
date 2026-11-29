@@ -1,4 +1,6 @@
 deploy/deploy.sh	deploy.sh
+deploy/deploy-lib.sh	deploy-lib.sh
+deploy/migrate.sh	migrate.sh
 deploy/docker-compose.prod.yml	docker-compose.prod.yml
 deploy/ekowayhardware.Caddyfile	ekowayhardware.Caddyfile
 deploy/backup.sh	backup.sh

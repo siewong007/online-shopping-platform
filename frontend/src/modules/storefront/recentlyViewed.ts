@@ -1,4 +1,4 @@
-import type { Product } from "../../types";
+import type { Product } from "@/types";
 
 export const RECENTLY_VIEWED_STORAGE_KEY = "ekoway_recently_viewed_v1";
 const MAX_RECENTLY_VIEWED = 8;

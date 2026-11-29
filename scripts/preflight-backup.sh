@@ -6,7 +6,6 @@
 # actually produce and upload an encrypted backup, without touching any production data:
 #
 #   sudo /opt/online-shopping/preflight-backup.sh
-#   sudo /opt/online-shopping/preflight-backup.sh --fix      # (optional) install missing tools
 #
 # Checks (FAIL CLOSED: the preflight exits nonzero unless EVERYTHING passes):
 #   1. age, rclone and docker are installed and executable.

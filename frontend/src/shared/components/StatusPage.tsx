@@ -1,6 +1,6 @@
-import { useI18n } from "../../i18n/LanguageContext";
-import type { TranslationKey } from "../../i18n/translations";
-import type { LegalSlug } from "../../modules/legal/content";
+import { useI18n } from "@/i18n/LanguageContext";
+import type { TranslationKey } from "@/i18n/translations";
+import type { LegalSlug } from "@/modules/legal/content";
 import { PublicSiteChrome } from "./PublicSiteChrome";
 
 type StatusPageProps = {

@@ -1,0 +1,31 @@
+name: 'Configure pinned VPS SSH access'
+description: 'Write ephemeral SSH key and verify pinned VPS Ed25519 host-key fingerprint.'
+inputs:
+  private_key:
+    description: 'SSH private key from environment secrets'
+    required: true
+  host_key:
+    description: 'Pinned known_hosts entry for the VPS'
+    required: true
+  fingerprint:
+    description: 'Expected SSH host-key SHA256 fingerprint'
+    required: false
+    default: 'SHA256:HV6OszvuYmwmWRLEY7z7jm8GojWZJppJlDBHIhJVUxw'
+runs:
+  using: 'composite'
+  steps:
+    - name: Write ephemeral key and verify host fingerprint
+      shell: bash
+      env:
+        VPS_SSH_PRIVATE_KEY: ${{ inputs.private_key }}
+        VPS_HOST_KEY: ${{ inputs.host_key }}
+        VPS_HOST_FINGERPRINT: ${{ inputs.fingerprint }}
+      run: |
+        set -euo pipefail
+        test -n "$VPS_SSH_PRIVATE_KEY"
+        install -m 0600 /dev/null "$RUNNER_TEMP/vps-key"
+        printf '%s\n' "$VPS_SSH_PRIVATE_KEY" > "$RUNNER_TEMP/vps-key"
+        install -m 0600 /dev/null "$RUNNER_TEMP/vps-known-hosts"
+        printf '%s\n' "$VPS_HOST_KEY" > "$RUNNER_TEMP/vps-known-hosts"
+        ssh-keygen -lf "$RUNNER_TEMP/vps-known-hosts" \
+          | grep -Fq "$VPS_HOST_FINGERPRINT"

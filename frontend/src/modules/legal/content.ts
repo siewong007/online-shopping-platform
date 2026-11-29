@@ -6,7 +6,7 @@
 // Kept out of i18n/translations.ts deliberately: long-form prose would bloat that file and
 // these documents change on a different cadence to UI strings.
 
-import type { Lang } from "../../i18n/translations";
+import type { Lang } from "@/i18n/translations";
 
 export type LegalSlug = "privacy" | "terms" | "returns" | "delivery" | "contact";
 

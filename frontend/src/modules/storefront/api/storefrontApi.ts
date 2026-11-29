@@ -1,5 +1,5 @@
-import { fallbackStorefront } from "../../../data/storefrontFallback";
-import { fetchJsonResult } from "../../../shared/api/http";
+import { fallbackStorefront } from "@/data/storefrontFallback";
+import { fetchJsonResult } from "@/shared/api/http";
 import type { Product, StorefrontPayload, StorefrontQueryParams, StorefrontSort } from "../types";
 
 function isValidPriceCents(value: number | undefined): value is number {

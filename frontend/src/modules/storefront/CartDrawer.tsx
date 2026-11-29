@@ -1,14 +1,14 @@
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 
-import { useI18n } from "../../i18n/LanguageContext";
+import { useI18n } from "@/i18n/LanguageContext";
 import { quoteCheckout } from "../orders/api/orderApi";
 import type { CheckoutQuote } from "../orders/types";
 import { rememberPendingPayment } from "../payments/paymentReturn";
-import { TurnstileSlot, useTurnstile } from "../../shared/components/TurnstileSlot";
-import { acquireModalInert } from "../../shared/components/modalInert";
-import { ApiError } from "../../shared/api/http";
-import { currencyFromCents } from "../../shared/formatters";
-import { normalizeError } from "../../shared/notifications";
+import { TurnstileSlot, useTurnstile } from "@/shared/components/TurnstileSlot";
+import { acquireModalInert } from "@/shared/components/modalInert";
+import { ApiError } from "@/shared/api/http";
+import { currencyFromCents } from "@/shared/formatters";
+import { normalizeError } from "@/shared/notifications";
 import type {
   CartItem,
   CreateOrderInput,
@@ -17,7 +17,7 @@ import type {
   Product,
   ShippingAddressInput,
   ShippingOption
-} from "../../types";
+} from "@/types";
 import type { PublicOffersPayload } from "../offers/types";
 
 import {

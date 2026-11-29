@@ -2,19 +2,46 @@ version: 2
 updates:
   - package-ecosystem: "cargo"
     directory: "/backend"
+    open-pull-requests-limit: 5
     schedule:
       interval: "weekly"
+    groups:
+      cargo-deps:
+        patterns:
+          - "*"
   - package-ecosystem: "npm"
     directory: "/frontend"
+    open-pull-requests-limit: 5
+    schedule:
+      interval: "weekly"
+    groups:
+      frontend-deps:
+        patterns:
+          - "*"
+  - package-ecosystem: "npm"
+    directory: "/"
+    open-pull-requests-limit: 3
     schedule:
       interval: "weekly"
   - package-ecosystem: "docker"
     directories:
       - "/backend"
       - "/frontend"
+    open-pull-requests-limit: 3
     schedule:
       interval: "weekly"
+    # Keep Dockerfile rust/bun base images pinned to backend/rust-toolchain.toml and .bun-version.
+    ignore:
+      - dependency-name: "rust"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      - dependency-name: "oven/bun"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
   - package-ecosystem: "github-actions"
     directory: "/"
+    open-pull-requests-limit: 5
     schedule:
       interval: "weekly"
+    groups:
+      github-actions:
+        patterns:
+          - "*"

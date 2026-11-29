@@ -1,11 +1,11 @@
 import { type FormEvent, useMemo, useState } from "react";
 
-import { orderTotalCents } from "../../../app/adminHelpers";
-import { ConfirmModal } from "../../../shared/components/ConfirmModal";
-import { ManagementTable } from "../../../shared/components/ManagementTable";
-import { RecordModal } from "../../../shared/components/RecordModal";
-import { currencyFromCents, formatOrderDate } from "../../../shared/formatters";
-import { useNotifications } from "../../../shared/notifications";
+import { orderTotalCents } from "@/app/adminHelpers";
+import { ConfirmModal } from "@/shared/components/ConfirmModal";
+import { ManagementTable } from "@/shared/components/ManagementTable";
+import { RecordModal } from "@/shared/components/RecordModal";
+import { currencyFromCents, formatOrderDate } from "@/shared/formatters";
+import { useNotifications } from "@/shared/notifications";
 import type {
   CreateOrderInput,
   FulfillmentMethod,
@@ -13,7 +13,7 @@ import type {
   Order,
   UpdateOrderFulfillmentInput
 } from "../types";
-import type { Product } from "../../storefront/types";
+import type { Product } from "@/modules/storefront/types";
 
 type OrderFormLine = {
   key: string;

@@ -1,5 +1,5 @@
-import { fallbackAdminDashboard } from "../../../data/fallback";
-import { fetchJson } from "../../../shared/api/http";
+import { fallbackAdminDashboard } from "@/data/fallback";
+import { fetchJson } from "@/shared/api/http";
 import type { AdminDashboardPayload } from "../types";
 
 export function fetchAdminDashboard(): Promise<AdminDashboardPayload> {

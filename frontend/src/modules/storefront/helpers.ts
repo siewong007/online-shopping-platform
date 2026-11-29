@@ -1,6 +1,6 @@
-import type { Lang, TranslationKey } from "../../i18n/translations";
+import type { Lang, TranslationKey } from "@/i18n/translations";
 import type { CheckoutQuote } from "../orders/types";
-import type { CartItem, FulfillmentMethod, Product, ShippingAddressInput } from "../../types";
+import type { CartItem, FulfillmentMethod, Product, ShippingAddressInput } from "@/types";
 
 export const CART_STORAGE_KEY = "depot-cart";
 export const DELIVERY_CHECKOUT_ENABLED = import.meta.env.VITE_ENABLE_DELIVERY === "true";

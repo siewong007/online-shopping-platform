@@ -59,7 +59,7 @@ async fn login_password(app: &Router, username: &str, password: &str) -> (Status
     .await
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn enrollment_then_login_requires_and_accepts_the_authenticator_code(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "mfa-admin", "secret123").await;
     let app = app_with_mfa(pool);
@@ -205,7 +205,7 @@ async fn enrollment_then_login_requires_and_accepts_the_authenticator_code(pool:
     assert!(final_body["token"].is_string(), "{final_body}");
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn five_wrong_codes_exhaust_the_login_challenge(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "lock-mfa", "secret123").await;
     let app = app_with_mfa(pool.clone());
@@ -284,7 +284,7 @@ async fn five_wrong_codes_exhaust_the_login_challenge(pool: PgPool) {
     assert_eq!(fresh_status, StatusCode::OK, "{fresh_body}");
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn mfa_enrollment_rejects_missing_or_wrong_current_password(pool: PgPool) {
     common::create_admin(&pool, "Super Admin", "reauth-mfa", "secret123").await;
     let app = app_with_mfa(pool);

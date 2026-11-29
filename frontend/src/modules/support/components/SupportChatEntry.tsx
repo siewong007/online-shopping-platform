@@ -1,7 +1,7 @@
 import { lazy, Suspense, useState } from "react";
 
-import { useI18n } from "../../../i18n/LanguageContext";
-import { getSupportAuthToken } from "../../../shared/api/http";
+import { useI18n } from "@/i18n/LanguageContext";
+import { getSupportAuthToken } from "@/shared/api/http";
 
 const preloadSupportChatWidget = () => import("./SupportChatWidget");
 

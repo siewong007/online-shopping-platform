@@ -5,7 +5,7 @@ use online_shopping_api::{db, models::CreateProductInput};
 use serde_json::json;
 use sqlx::PgPool;
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn partial_invoice_payment_sets_partial_status_blocks_stock_release_and_enforces_payment_cap(
     pool: PgPool,
 ) {
@@ -167,7 +167,7 @@ async fn partial_invoice_payment_sets_partial_status_blocks_stock_release_and_en
     assert_eq!(points_after_failed, points_after_paid);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn partial_refund_preserves_loyalty_while_full_refund_reverses_it(pool: PgPool) {
     common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "refund-loyalty-admin", "secret123").await;
@@ -318,7 +318,7 @@ async fn partial_refund_preserves_loyalty_while_full_refund_reverses_it(pool: Pg
     assert_eq!(count_after_full, 0);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn invoice_override_syncs_sales_meta_guards_paid_orders_and_exports_myt_date(pool: PgPool) {
     common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "inv-myt-admin", "secret123").await;
@@ -432,7 +432,7 @@ async fn invoice_override_syncs_sales_meta_guards_paid_orders_and_exports_myt_da
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn sales_details_status_guards_and_summary_consistency(pool: PgPool) {
     common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "sales-guard-admin", "secret123").await;
@@ -561,7 +561,7 @@ async fn sales_details_status_guards_and_summary_consistency(pool: PgPool) {
     assert_eq!(channel_sum, total_revenue);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn rbac_role_matrix_split_updates_cross_domain_reads_and_zero_permission(pool: PgPool) {
     common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Fulfillment Lead", "lead-actor", "secret123").await;
@@ -803,7 +803,7 @@ async fn rbac_role_matrix_split_updates_cross_domain_reads_and_zero_permission(p
     }
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn customer_optional_routes_support_revocation_and_validation_messages(pool: PgPool) {
     common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "misc-admin", "secret123").await;
@@ -948,7 +948,7 @@ async fn customer_optional_routes_support_revocation_and_validation_messages(poo
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn gateway_refund_unknown_lock_reconcile_capture_guard_and_net_revenue(pool: PgPool) {
     common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "reconcile-admin", "secret123").await;

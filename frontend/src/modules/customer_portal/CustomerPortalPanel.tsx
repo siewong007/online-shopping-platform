@@ -1,16 +1,16 @@
 import { useMemo, useState } from "react";
 
-import { ConfirmModal } from "../../shared/components/ConfirmModal";
-import { ManagementTable } from "../../shared/components/ManagementTable";
-import { RecordForm, RecordModal, type RecordFormField } from "../../shared/components/RecordModal";
-import { currencyFromCents, formatOrderDate } from "../../shared/formatters";
-import { useNotifications } from "../../shared/notifications";
+import { ConfirmModal } from "@/shared/components/ConfirmModal";
+import { ManagementTable } from "@/shared/components/ManagementTable";
+import { RecordForm, RecordModal, type RecordFormField } from "@/shared/components/RecordModal";
+import { currencyFromCents, formatOrderDate } from "@/shared/formatters";
+import { useNotifications } from "@/shared/notifications";
 import type {
   CreateCustomerPortalProfileInput,
   CustomerPortalProfile,
   Order,
   UpdateCustomerPortalProfileInput
-} from "../../types";
+} from "@/types";
 
 const membershipTiers = ["Bronze", "Silver", "Gold", "Pro Xtra"];
 

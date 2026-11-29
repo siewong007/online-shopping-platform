@@ -5,18 +5,14 @@ import {
   disableMfa,
   requestMfaStatus,
   startMfaEnrollment
-} from "../../auth/api/authApi";
-import { assignableRolesForActor, canManageAdminUser } from "../../../app/adminHelpers";
-import type { AdminMfaEnrollmentStart } from "../../auth/types";
-import type { PermissionsPayload, Role } from "../../permissions/types";
-import { ConfirmModal } from "../../../shared/components/ConfirmModal";
-import { ManagementTable } from "../../../shared/components/ManagementTable";
-import {
-  RecordForm,
-  type RecordFormField,
-  RecordModal
-} from "../../../shared/components/RecordModal";
-import { useNotifications } from "../../../shared/notifications";
+} from "@/modules/auth/api/authApi";
+import { assignableRolesForActor, canManageAdminUser } from "@/app/adminHelpers";
+import type { AdminMfaEnrollmentStart } from "@/modules/auth/types";
+import type { PermissionsPayload, Role } from "@/modules/permissions/types";
+import { ConfirmModal } from "@/shared/components/ConfirmModal";
+import { ManagementTable } from "@/shared/components/ManagementTable";
+import { RecordForm, type RecordFormField, RecordModal } from "@/shared/components/RecordModal";
+import { useNotifications } from "@/shared/notifications";
 import type {
   AdminResetPasswordInput,
   AdminUser,

@@ -1,14 +1,10 @@
 import { type ChangeEvent, type FormEvent, useMemo, useState } from "react";
 
-import { ConfirmModal } from "../../../shared/components/ConfirmModal";
-import { ManagementTable } from "../../../shared/components/ManagementTable";
-import {
-  RecordForm,
-  type RecordFormField,
-  RecordModal
-} from "../../../shared/components/RecordModal";
-import { currencyFromCents } from "../../../shared/formatters";
-import { useNotifications } from "../../../shared/notifications";
+import { ConfirmModal } from "@/shared/components/ConfirmModal";
+import { ManagementTable } from "@/shared/components/ManagementTable";
+import { RecordForm, type RecordFormField, RecordModal } from "@/shared/components/RecordModal";
+import { currencyFromCents } from "@/shared/formatters";
+import { useNotifications } from "@/shared/notifications";
 import { importCatalogue, importProductImages } from "../api/catalogApi";
 import type {
   CatalogueImportReport,

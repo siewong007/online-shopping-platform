@@ -1,10 +1,11 @@
 # Multi-stage build for the React/Vite SPA.
-FROM oven/bun:1.4.5-alpine AS builder
+FROM oven/bun:1.3.14-alpine AS builder
 
 WORKDIR /app
 
 COPY package.json bun.lock ./
-RUN bun install --frozen-lockfile
+RUN --mount=type=cache,target=/root/.bun/install/cache \
+    bun install --frozen-lockfile
 
 COPY . .
 
@@ -32,8 +33,6 @@ RUN bun run build
 
 FROM nginx:1.31-alpine
 
-RUN apk add --no-cache curl
-
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=builder /app/dist /usr/share/nginx/html
 
@@ -44,10 +43,10 @@ RUN addgroup -g 1000 appuser && \
     touch /var/run/nginx.pid && \
     chown appuser:appuser /var/run/nginx.pid
 
-EXPOSE 80
+EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-    CMD curl -f http://localhost:80/health || exit 1
+    CMD wget -qO- http://localhost:8080/health >/dev/null || exit 1
 
 USER appuser
 

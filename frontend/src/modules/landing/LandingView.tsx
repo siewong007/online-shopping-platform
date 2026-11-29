@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode } from "react";
 
-import { LangToggle, useI18n } from "../../i18n/LanguageContext";
-import type { Lang, TranslationKey } from "../../i18n/translations";
+import { LangToggle, useI18n } from "@/i18n/LanguageContext";
+import type { Lang, TranslationKey } from "@/i18n/translations";
 import type { LegalSlug } from "../legal/content";
 
 import "./landing.css";

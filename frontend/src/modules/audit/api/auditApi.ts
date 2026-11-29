@@ -1,5 +1,5 @@
-import { fallbackAuditEvents } from "../../../data/fallback";
-import { fetchJson } from "../../../shared/api/http";
+import { fallbackAuditEvents } from "@/data/fallback";
+import { fetchJson } from "@/shared/api/http";
 import type { AuditEvent } from "../types";
 
 export const AUDIT_EVENTS_PAGE_SIZE = 50;

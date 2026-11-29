@@ -4,7 +4,7 @@ use axum::http::{Method, StatusCode};
 use serde_json::json;
 use sqlx::PgPool;
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn register_login_and_me_roundtrip(pool: PgPool) {
     let app = common::app(pool);
 
@@ -44,7 +44,7 @@ async fn register_login_and_me_roundtrip(pool: PgPool) {
     assert_eq!(me_body["account"]["display_name"], "Shopper Jones");
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn customer_can_log_out_another_device_without_losing_current_session(pool: PgPool) {
     let app = common::app(pool);
 
@@ -137,7 +137,7 @@ async fn customer_can_log_out_another_device_without_losing_current_session(pool
     assert_eq!(current_status, StatusCode::OK, "{current_body}");
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn duplicate_registration_and_bad_login_are_generic(pool: PgPool) {
     let app = common::app(pool);
 
@@ -202,7 +202,7 @@ async fn duplicate_registration_and_bad_login_are_generic(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn customer_token_cannot_access_admin_routes(pool: PgPool) {
     let app = common::app(pool);
 
@@ -232,7 +232,7 @@ async fn customer_token_cannot_access_admin_routes(pool: PgPool) {
     assert_eq!(admin_status, StatusCode::UNAUTHORIZED);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn checkout_while_signed_in_links_account_and_awards_points(pool: PgPool) {
     common::publish_seed_products(&pool).await;
     common::create_admin(&pool, "Super Admin", "points-pay-admin", "secret123").await;
@@ -317,7 +317,7 @@ async fn checkout_while_signed_in_links_account_and_awards_points(pool: PgPool) 
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn transactions_do_not_match_unverified_email_claims(pool: PgPool) {
     common::publish_seed_products(&pool).await;
     let app = common::app(pool.clone());
@@ -381,7 +381,7 @@ async fn transactions_do_not_match_unverified_email_claims(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn customer_password_reset_updates_password_revokes_prior_sessions_and_rejects_reuse(
     pool: PgPool,
 ) {
@@ -512,7 +512,7 @@ async fn customer_password_reset_updates_password_revokes_prior_sessions_and_rej
     assert_eq!(login_status, StatusCode::OK);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn legacy_checkout_fails_closed_by_default_and_mismatched_email_does_not_link(pool: PgPool) {
     common::publish_seed_products(&pool).await;
 

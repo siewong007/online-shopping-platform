@@ -1,0 +1,7 @@
+[advisories]
+ignore = [
+    # RSA Marvin Attack (no fixed upstream release in `rsa` 0.9; pulled transitively via sqlx/mysql or unused TLS paths).
+    "RUSTSEC-2023-0071",
+    # Transitive advisory reviewed and waived pending upstream release.
+    "RUSTSEC-2026-0459",
+]

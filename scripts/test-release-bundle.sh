@@ -45,8 +45,11 @@ mkdir -p "$BUNDLE_DIR/images" "$BUNDLE_DIR/initdb"
 printf 'fake-backend-image' | gzip -1 > "$BUNDLE_DIR/images/backend.tar.gz"
 printf 'fake-frontend-image' | gzip -1 > "$BUNDLE_DIR/images/frontend.tar.gz"
 
-# Mock initdb migration
+# Copy migrations and seed into initdb/
 cp "$ROOT"/backend/migrations/*.sql "$BUNDLE_DIR/initdb/" 2>/dev/null || touch "$BUNDLE_DIR/initdb/0001_init.sql"
+if [[ -f "$ROOT/backend/db/seed.sql" ]]; then
+  cp "$ROOT/backend/db/seed.sql" "$BUNDLE_DIR/initdb/seed.sql"
+fi
 
 # Copy manifest and all components from manifest
 cp "$MANIFEST" "$BUNDLE_DIR/release-components.txt"
@@ -78,6 +81,8 @@ echo "== 3. Testing verify_release_payload from deploy.sh =="
 # Normalize LF for sourcing; the source guard requires backup-env-parser.sh AND backup-capacity.sh
 # NEXT TO the copied deploy.sh (it cannot see the real repo layout).
 sed 's/\r$//' "$BUNDLE_DIR/deploy.sh" > "$TMP/deploy_test.sh"
+cp "$BUNDLE_DIR/deploy-lib.sh" "$TMP/deploy-lib.sh"
+cp "$BUNDLE_DIR/migrate.sh" "$TMP/migrate.sh"
 cp "$BUNDLE_DIR/backup-env-parser.sh" "$TMP/backup-env-parser.sh"
 cp "$BUNDLE_DIR/backup-capacity.sh" "$TMP/backup-capacity.sh"
 # shellcheck disable=SC1090,SC1091
@@ -194,6 +199,35 @@ if [[ -f "$MOCK_APP/backup-failure.marker" ]] && grep -q "hook=<none>" "$MOCK_AP
 else
   FAIL=$((FAIL + 1))
   echo "FAIL: installed notify-backup-failure.sh marker missing: $OUT_NOTIFY"
+fi
+
+echo "== 6. Verifying staging release manifest and bundle =="
+STAGING_MANIFEST="$ROOT/deploy/release-components.staging.txt"
+STAGING_BUNDLE="$TMP/staging_bundle"
+mkdir -p "$STAGING_BUNDLE/images" "$STAGING_BUNDLE/initdb"
+printf 'fake-backend-image' | gzip -1 > "$STAGING_BUNDLE/images/backend.tar.gz"
+printf 'fake-frontend-image' | gzip -1 > "$STAGING_BUNDLE/images/frontend.tar.gz"
+cp "$ROOT"/backend/migrations/*.sql "$STAGING_BUNDLE/initdb/" 2>/dev/null || touch "$STAGING_BUNDLE/initdb/0001_init.sql"
+[[ -f "$ROOT/backend/db/seed.sql" ]] && cp "$ROOT/backend/db/seed.sql" "$STAGING_BUNDLE/initdb/seed.sql"
+cp "$STAGING_MANIFEST" "$STAGING_BUNDLE/release-components.txt"
+while IFS=$'\t' read -r src target || [[ -n "$src" ]]; do
+  [[ -n "$src" && -n "$target" ]] || continue
+  cp "$ROOT/$src" "$STAGING_BUNDLE/$target"
+done < "$STAGING_MANIFEST"
+touch "$STAGING_BUNDLE/SHA256SUMS"
+if (
+  sed 's/\r$//' "$STAGING_BUNDLE/deploy.sh" > "$TMP/deploy_staging_test.sh"
+  cp "$STAGING_BUNDLE/deploy-lib.sh" "$TMP/deploy-lib.sh"
+  cp "$STAGING_BUNDLE/migrate.sh" "$TMP/migrate.sh"
+  # shellcheck disable=SC1090,SC1091
+  source "$TMP/deploy_staging_test.sh"
+  verify_release_payload "$STAGING_BUNDLE" >/dev/null 2>&1
+); then
+  PASS=$((PASS + 1))
+  echo "ok:   staging verify_release_payload accepts complete staging bundle"
+else
+  FAIL=$((FAIL + 1))
+  echo "FAIL: staging verify_release_payload rejected complete staging bundle"
 fi
 
 echo

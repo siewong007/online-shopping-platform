@@ -180,7 +180,7 @@ fn assert_applied_offers(body: &Value, seeded: &SeededOffers) {
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn guest_offers_returns_actionable_public_offers_without_authentication(pool: PgPool) {
     let seeded = seed_actionable_offers(&pool).await;
     sqlx::query(
@@ -234,7 +234,7 @@ async fn guest_offers_returns_actionable_public_offers_without_authentication(po
     assert_eq!(voucher["is_stackable"].as_bool(), Some(true));
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn guest_checkout_quote_applies_stackable_promotion_and_voucher(pool: PgPool) {
     let seeded = seed_actionable_offers(&pool).await;
     let (product_id, price_cents) = seeded_cart_product(&pool).await;
@@ -259,7 +259,7 @@ async fn guest_checkout_quote_applies_stackable_promotion_and_voucher(pool: PgPo
     assert_applied_offers(&body, &seeded);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn guest_checkout_rejects_non_stackable_offers_without_consuming_stock_or_redemptions(
     pool: PgPool,
 ) {
@@ -348,7 +348,7 @@ async fn guest_checkout_rejects_non_stackable_offers_without_consuming_stock_or_
     assert_eq!(rejected_order_count, 0);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn guest_checkout_persists_discounts_and_prevents_second_voucher_redemption(pool: PgPool) {
     let seeded = seed_actionable_offers(&pool).await;
     let (product_id, price_cents) = seeded_cart_product(&pool).await;
@@ -458,7 +458,7 @@ async fn guest_checkout_persists_discounts_and_prevents_second_voucher_redemptio
     assert_eq!(retry_redemption_count, 1);
 }
 
-#[sqlx::test]
+#[sqlx::test(fixtures("../db/seed.sql"))]
 async fn admin_offer_management_enforces_campaign_permissions_and_crud(pool: PgPool) {
     common::create_admin(
         &pool,
