@@ -68,5 +68,11 @@ backup_existing_database() {
 
 # Keep entrypoint behind a source guard so tests can source staging helpers without running main_deploy.
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  # Frozen with envctl (hotel-app-rust "Staging power" workflow): skip, successfully,
+  # without touching containers. The VPS also stops any frozen container that starts.
+  if [[ -e "${ENVCTL_FROZEN_DIR:-/etc/envctl/frozen}/online-shopping-staging" ]]; then
+    printf '[%s] online-shopping-staging is frozen (envctl): deploy skipped. Turn it on first with hotel-app-rust Actions -> Staging power (online-shopping-staging, on).\n' "$DEPLOY_LOG_PREFIX"
+    exit 0
+  fi
   main_deploy "$@"
 fi
