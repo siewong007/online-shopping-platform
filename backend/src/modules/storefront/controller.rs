@@ -16,13 +16,50 @@ use super::{
     service,
 };
 
+fn sanitize_query_for_privacy(mut query: StorefrontQuery, public_prices: bool) -> StorefrontQuery {
+    if !public_prices {
+        query.min_price_cents = None;
+        query.max_price_cents = None;
+        if matches!(
+            query.sort.as_deref(),
+            Some("price_asc") | Some("price_desc")
+        ) {
+            query.sort = Some("featured".to_string());
+        }
+    }
+    query
+}
+
+fn redact_storefront_payload(
+    mut payload: StorefrontPayload,
+    public_prices: bool,
+    public_images: bool,
+) -> StorefrontPayload {
+    for product in &mut payload.products {
+        if !public_prices {
+            product.price_cents = 0;
+        }
+        if !public_images {
+            product.image_url.clear();
+        }
+    }
+    payload
+}
+
 pub async fn storefront(
     State(state): State<AppState>,
     Query(query): Query<StorefrontQuery>,
 ) -> Result<Json<StorefrontPayload>, StatusCode> {
-    service::fetch_storefront(&state.pool, &query)
+    let safe_query = sanitize_query_for_privacy(query, state.public_prices_enabled);
+    service::fetch_storefront(&state.pool, &safe_query)
         .await
-        .map(Json)
+        .map(|payload| {
+            Json(redact_storefront_payload(
+                payload,
+                state.public_prices_enabled,
+                state.public_product_images_enabled,
+            ))
+        })
         .map_err(|error| error::map_query_error("storefront query failed", error))
 }
 
@@ -79,4 +116,64 @@ pub async fn sitemap(
         HeaderValue::from_static("public, max-age=300, stale-while-revalidate=600"),
     );
     Ok((StatusCode::OK, headers, xml))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::Product;
+
+    fn sample_payload() -> StorefrontPayload {
+        StorefrontPayload {
+            categories: vec![],
+            products: vec![Product {
+                id: 1,
+                name: "Hammer Drill".to_string(),
+                category_slug: "tools".to_string(),
+                price_cents: 24900,
+                badge: String::new(),
+                description: String::new(),
+                tone: String::new(),
+                featured: true,
+                stock_quantity: 5,
+                low_stock_threshold: 1,
+                image_url: "/product-images/drill.webp".to_string(),
+                avg_rating: None,
+                review_count: 0,
+            }],
+            total_products: 1,
+            category_counts: vec![],
+            promotions: vec![],
+            services: vec![],
+            pro_stats: vec![],
+        }
+    }
+
+    #[test]
+    fn price_and_image_hidden_mode_neutralizes_query_and_redacts_fields() {
+        let q = StorefrontQuery {
+            q: Some("drill".to_string()),
+            category: None,
+            categories: None,
+            min_price_cents: Some(1000),
+            max_price_cents: Some(5000),
+            sort: Some("price_asc".to_string()),
+            limit: None,
+            offset: None,
+            in_stock_only: None,
+            on_sale_only: None,
+        };
+        let sanitized = sanitize_query_for_privacy(q, false);
+        assert!(sanitized.min_price_cents.is_none());
+        assert!(sanitized.max_price_cents.is_none());
+        assert_eq!(sanitized.sort.as_deref(), Some("featured"));
+
+        let redacted = redact_storefront_payload(sample_payload(), false, false);
+        assert_eq!(redacted.products[0].price_cents, 0);
+        assert_eq!(redacted.products[0].image_url, "");
+
+        let shown = redact_storefront_payload(sample_payload(), true, true);
+        assert_eq!(shown.products[0].price_cents, 24900);
+        assert_eq!(shown.products[0].image_url, "/product-images/drill.webp");
+    }
 }

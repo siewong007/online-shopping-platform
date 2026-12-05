@@ -23,6 +23,8 @@ pub struct AppState {
     pub frontend_origin: String,
     pub schema_verified: Arc<AtomicBool>,
     pub allow_legacy_unpaid_checkout: bool,
+    pub public_prices_enabled: bool,
+    pub public_product_images_enabled: bool,
 }
 
 impl AppState {
@@ -43,6 +45,8 @@ impl AppState {
             frontend_origin: "http://localhost:5173".to_string(),
             schema_verified: Arc::new(AtomicBool::new(false)),
             allow_legacy_unpaid_checkout: false,
+            public_prices_enabled: false,
+            public_product_images_enabled: false,
         }
     }
 
@@ -63,6 +67,8 @@ impl AppState {
             frontend_origin: "http://localhost:5173".to_string(),
             schema_verified: Arc::new(AtomicBool::new(false)),
             allow_legacy_unpaid_checkout: false,
+            public_prices_enabled: false,
+            public_product_images_enabled: false,
         }
     }
 
@@ -93,6 +99,16 @@ impl AppState {
 
     pub fn with_allow_legacy_unpaid_checkout(mut self, allow: bool) -> Self {
         self.allow_legacy_unpaid_checkout = allow;
+        self
+    }
+
+    pub fn with_public_prices_enabled(mut self, enabled: bool) -> Self {
+        self.public_prices_enabled = enabled;
+        self
+    }
+
+    pub fn with_public_product_images_enabled(mut self, enabled: bool) -> Self {
+        self.public_product_images_enabled = enabled;
         self
     }
 

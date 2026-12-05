@@ -11,9 +11,11 @@ import {
   askPriceHref,
   formatWorklistPrice,
   localizeCategoryName,
+  PREVIEW_NOTICE_ENABLED,
   PRICE_PRESETS,
   priceInputToCents,
   productStockState,
+  PUBLIC_PRICES_ENABLED,
   PURCHASE_ENABLED,
   WA_COUNTER
 } from "./helpers";
@@ -258,7 +260,7 @@ export function StorefrontView({
     Number(Boolean(searchTerm)) +
     Number(selectedCategory !== "all") +
     Number(activeJob !== null) +
-    Number(minPriceCents != null || maxPriceCents != null) +
+    (PUBLIC_PRICES_ENABLED ? Number(minPriceCents != null || maxPriceCents != null) : 0) +
     Number(onSaleOnly) +
     Number(inStockOnly);
   const activePreset = PRICE_PRESETS.find(
@@ -319,7 +321,7 @@ export function StorefrontView({
               </button>
             </div>
           ) : null}
-          {!PURCHASE_ENABLED ? (
+          {!PURCHASE_ENABLED && !PREVIEW_NOTICE_ENABLED ? (
             <div className="shop-offline-banner worklist-offline-notice" role="status">
               <span>{t("shop.purchase.banner")}</span>
               <a
@@ -419,8 +421,12 @@ export function StorefrontView({
                   onChange={(event) => onChangeSort(event.target.value as StorefrontSort)}
                 >
                   <option value="featured">{t("shop.sort.featured")}</option>
-                  <option value="price_asc">{t("shop.sort.priceAsc")}</option>
-                  <option value="price_desc">{t("shop.sort.priceDesc")}</option>
+                  {PUBLIC_PRICES_ENABLED ? (
+                    <>
+                      <option value="price_asc">{t("shop.sort.priceAsc")}</option>
+                      <option value="price_desc">{t("shop.sort.priceDesc")}</option>
+                    </>
+                  ) : null}
                   <option value="name">{t("shop.sort.name")}</option>
                 </select>
               </label>
@@ -494,77 +500,79 @@ export function StorefrontView({
                         ))}
                       </div>
                     </fieldset>
-                    <fieldset className="fgroup">
-                      <legend>{t("shop.filters.price")}</legend>
-                      <div className="presets">
-                        {PRICE_PRESETS.map((preset) => (
-                          <button
-                            className={"preset" + (activePreset === preset ? " preset--on" : "")}
-                            key={`${preset.minCents}-${preset.maxCents}`}
-                            onClick={() => {
-                              if (activePreset === preset) {
-                                onChangeMinPrice(null);
-                                onChangeMaxPrice(null);
-                              } else {
-                                onChangeMinPrice(preset.minCents);
-                                onChangeMaxPrice(preset.maxCents);
+                    {PUBLIC_PRICES_ENABLED ? (
+                      <fieldset className="fgroup">
+                        <legend>{t("shop.filters.price")}</legend>
+                        <div className="presets">
+                          {PRICE_PRESETS.map((preset) => (
+                            <button
+                              className={"preset" + (activePreset === preset ? " preset--on" : "")}
+                              key={`${preset.minCents}-${preset.maxCents}`}
+                              onClick={() => {
+                                if (activePreset === preset) {
+                                  onChangeMinPrice(null);
+                                  onChangeMaxPrice(null);
+                                } else {
+                                  onChangeMinPrice(preset.minCents);
+                                  onChangeMaxPrice(preset.maxCents);
+                                }
+                              }}
+                              type="button"
+                            >
+                              {preset.maxCents == null
+                                ? t("shop.filters.priceOver", {
+                                    n: formatWorklistPrice(preset.minCents)
+                                  })
+                                : preset.minCents > 0
+                                  ? `${formatWorklistPrice(preset.minCents)} – ${formatWorklistPrice(preset.maxCents)}`
+                                  : t("shop.filters.priceUnder", {
+                                      n: formatWorklistPrice(preset.maxCents)
+                                    })}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="price-inputs">
+                          <label>
+                            <span>{t("shop.filter.min")}</span>
+                            <input
+                              min="0"
+                              onBlur={() =>
+                                setMinPriceDraft(
+                                  minPriceCents == null ? "" : String(minPriceCents / 100)
+                                )
                               }
-                            }}
-                            type="button"
-                          >
-                            {preset.maxCents == null
-                              ? t("shop.filters.priceOver", {
-                                  n: formatWorklistPrice(preset.minCents)
-                                })
-                              : preset.minCents > 0
-                                ? `${formatWorklistPrice(preset.minCents)} – ${formatWorklistPrice(preset.maxCents)}`
-                                : t("shop.filters.priceUnder", {
-                                    n: formatWorklistPrice(preset.maxCents)
-                                  })}
-                          </button>
-                        ))}
-                      </div>
-                      <div className="price-inputs">
-                        <label>
-                          <span>{t("shop.filter.min")}</span>
-                          <input
-                            min="0"
-                            onBlur={() =>
-                              setMinPriceDraft(
-                                minPriceCents == null ? "" : String(minPriceCents / 100)
-                              )
-                            }
-                            onChange={(event) => {
-                              setMinPriceDraft(event.target.value);
-                              onChangeMinPrice(priceInputToCents(event.target.value));
-                            }}
-                            placeholder="RM 0"
-                            step="0.01"
-                            type="number"
-                            value={minPriceDraft}
-                          />
-                        </label>
-                        <label>
-                          <span>{t("shop.filter.max")}</span>
-                          <input
-                            min="0"
-                            onBlur={() =>
-                              setMaxPriceDraft(
-                                maxPriceCents == null ? "" : String(maxPriceCents / 100)
-                              )
-                            }
-                            onChange={(event) => {
-                              setMaxPriceDraft(event.target.value);
-                              onChangeMaxPrice(priceInputToCents(event.target.value));
-                            }}
-                            placeholder={t("shop.filter.any")}
-                            step="0.01"
-                            type="number"
-                            value={maxPriceDraft}
-                          />
-                        </label>
-                      </div>
-                    </fieldset>
+                              onChange={(event) => {
+                                setMinPriceDraft(event.target.value);
+                                onChangeMinPrice(priceInputToCents(event.target.value));
+                              }}
+                              placeholder="RM 0"
+                              step="0.01"
+                              type="number"
+                              value={minPriceDraft}
+                            />
+                          </label>
+                          <label>
+                            <span>{t("shop.filter.max")}</span>
+                            <input
+                              min="0"
+                              onBlur={() =>
+                                setMaxPriceDraft(
+                                  maxPriceCents == null ? "" : String(maxPriceCents / 100)
+                                )
+                              }
+                              onChange={(event) => {
+                                setMaxPriceDraft(event.target.value);
+                                onChangeMaxPrice(priceInputToCents(event.target.value));
+                              }}
+                              placeholder={t("shop.filter.any")}
+                              step="0.01"
+                              type="number"
+                              value={maxPriceDraft}
+                            />
+                          </label>
+                        </div>
+                      </fieldset>
+                    ) : null}
                     <button
                       className="worklist-filter-drawer__clear"
                       onClick={clearAllFilters}
@@ -626,7 +634,9 @@ export function StorefrontView({
                         </h2>
                         <div className="shop-product-card__commerce">
                           <span className="shop-price">
-                            {formatWorklistPrice(product.price_cents)}
+                            {PUBLIC_PRICES_ENABLED && product.price_cents > 0
+                              ? formatWorklistPrice(product.price_cents)
+                              : t("shop.price.ask")}
                           </span>
                           <ListingStockLine product={product} />
                         </div>

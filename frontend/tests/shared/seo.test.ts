@@ -38,14 +38,31 @@ describe("JSON-LD helpers", () => {
     expect(serialized).toContain("\\u2029");
   });
 
+  test("buildProductJsonLd omits public price and image by default (fail-closed)", () => {
+    const result = buildProductJsonLd({
+      product: makeProduct({ image_url: "/images/hammer.webp" }),
+      categoryName: "Hand Tools"
+    });
+    const graph = result["@graph"] as Record<string, unknown>[];
+    const productEntity = graph[1];
+    const offers = productEntity.offers as Record<string, unknown>;
+    expect(productEntity.image).toBeUndefined();
+    expect(offers.price).toBeUndefined();
+    expect(offers.priceCurrency).toBeUndefined();
+  });
+
   test("buildProductJsonLd rejects unsafe image_url schemes safely without throwing", () => {
     const invalidUrlResult = buildProductJsonLd({
       product: makeProduct({ image_url: "javascript:alert(1)" }),
-      categoryName: "Hand Tools"
+      categoryName: "Hand Tools",
+      includeImages: true,
+      includePrice: true
     });
     const malformedResult = buildProductJsonLd({
       product: makeProduct({ image_url: "http://[::1" }),
-      categoryName: "Hand Tools"
+      categoryName: "Hand Tools",
+      includeImages: true,
+      includePrice: true
     });
     const graphInvalid = invalidUrlResult["@graph"] as Record<string, unknown>[];
     const graphMalformed = malformedResult["@graph"] as Record<string, unknown>[];
@@ -53,12 +70,17 @@ describe("JSON-LD helpers", () => {
     expect(graphMalformed[1].image).toBeUndefined();
   });
 
-  test("buildProductJsonLd retains valid https product image URLs", () => {
+  test("buildProductJsonLd retains valid https product image URLs when opted in", () => {
     const result = buildProductJsonLd({
       product: makeProduct({ image_url: "/images/hammer.webp" }),
-      categoryName: "Hand Tools"
+      categoryName: "Hand Tools",
+      includeImages: true,
+      includePrice: true
     });
     const graph = result["@graph"] as Record<string, unknown>[];
+    const offers = graph[1].offers as Record<string, unknown>;
     expect(graph[1].image).toEqual(["https://ekowayhardware.com/images/hammer.webp"]);
+    expect(offers.price).toBe("45.90");
+    expect(offers.priceCurrency).toBe("MYR");
   });
 });

@@ -20,7 +20,15 @@ pub async fn product_detail(
         .map_err(|error| error::map_public_query_error("product detail query failed", error))?;
 
     payload
-        .map(Json)
+        .map(|mut detail| {
+            if !state.public_prices_enabled {
+                detail.product.price_cents = 0;
+            }
+            if !state.public_product_images_enabled {
+                detail.product.image_url.clear();
+            }
+            Json(detail)
+        })
         .ok_or_else(|| (StatusCode::NOT_FOUND, "Product not found.".to_string()))
 }
 

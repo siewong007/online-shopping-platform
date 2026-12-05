@@ -1,7 +1,11 @@
 import type { Lang } from "../i18n/translations";
 import { getLegalDocument, type LegalSlug } from "../modules/legal/content";
 import type { View } from "../app/routing";
-import { isGenericPlaceholderImage } from "../modules/storefront/helpers";
+import {
+  isGenericPlaceholderImage,
+  PRODUCT_IMAGES_ENABLED,
+  PUBLIC_PRICES_ENABLED
+} from "../modules/storefront/helpers";
 import type { Product } from "../types";
 
 export const SITE_ORIGIN = "https://ekowayhardware.com";
@@ -175,12 +179,30 @@ export function serializeJsonLd(data: unknown): string {
 
 export function buildProductJsonLd({
   product,
-  categoryName
+  categoryName,
+  includeImages = PRODUCT_IMAGES_ENABLED,
+  includePrice = PUBLIC_PRICES_ENABLED
 }: {
   product: Product;
   categoryName: string;
+  includeImages?: boolean;
+  includePrice?: boolean;
 }): Record<string, unknown> {
   const productUrl = `${SITE_ORIGIN}/shop/products/${product.id}`;
+  const offer: Record<string, unknown> = {
+    "@type": "Offer",
+    url: productUrl,
+    availability:
+      product.stock_quantity > 0 ? "https://schema.org/InStock" : "https://schema.org/OutOfStock",
+    seller: {
+      "@type": "HardwareStore",
+      name: "Ekoway Hardware"
+    }
+  };
+  if (includePrice && product.price_cents > 0) {
+    offer.priceCurrency = "MYR";
+    offer.price = (product.price_cents / 100).toFixed(2);
+  }
   const productEntity: Record<string, unknown> = {
     "@type": "Product",
     "@id": productUrl,
@@ -188,21 +210,10 @@ export function buildProductJsonLd({
     sku: String(product.id),
     category: categoryName,
     description: summarizeDescription(product.description, `${product.name} — ${categoryName}`),
-    offers: {
-      "@type": "Offer",
-      url: productUrl,
-      priceCurrency: "MYR",
-      price: (product.price_cents / 100).toFixed(2),
-      availability:
-        product.stock_quantity > 0 ? "https://schema.org/InStock" : "https://schema.org/OutOfStock",
-      seller: {
-        "@type": "HardwareStore",
-        name: "Ekoway Hardware"
-      }
-    }
+    offers: offer
   };
 
-  if (product.image_url && !isGenericPlaceholderImage(product.image_url)) {
+  if (includeImages && product.image_url && !isGenericPlaceholderImage(product.image_url)) {
     const resolvedImageUrl = safeProductImageUrl(product.image_url);
     if (resolvedImageUrl) {
       productEntity.image = [resolvedImageUrl];

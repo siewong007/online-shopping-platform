@@ -1,6 +1,11 @@
 import { useState } from "react";
 import { useI18n } from "@/i18n/LanguageContext";
-import { isGenericPlaceholderImage, localizeCategoryName, productStockState } from "./helpers";
+import {
+  isGenericPlaceholderImage,
+  localizeCategoryName,
+  PRODUCT_IMAGES_ENABLED,
+  productStockState
+} from "./helpers";
 import type { JobLens, JobLensId } from "./jobLenses";
 import type { Category, Product, StorefrontPayload, StorefrontSort } from "@/types";
 import type { PublicOffersPayload } from "../offers/types";
@@ -111,7 +116,8 @@ export function ListingProductMedia({
 }) {
   const { t } = useI18n();
   const [imageFailed, setImageFailed] = useState(false);
-  const showImage = !imageFailed && !isGenericPlaceholderImage(product.image_url);
+  const showImage =
+    PRODUCT_IMAGES_ENABLED && !imageFailed && !isGenericPlaceholderImage(product.image_url);
 
   return (
     <button

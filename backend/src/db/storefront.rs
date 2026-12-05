@@ -191,8 +191,8 @@ pub async fn fetch_storefront(pool: &PgPool, query: &StorefrontQuery) -> Result<
                 " ORDER BY paged.name ASC, paged.id ASC",
             ),
             _ => (
-                " ORDER BY sort_order, id ASC",
-                " ORDER BY paged.sort_order, paged.id ASC",
+                " ORDER BY (image_url = '') ASC, sort_order, id ASC",
+                " ORDER BY (paged.image_url = '') ASC, paged.sort_order, paged.id ASC",
             ),
         };
         builder.push(inner_order);

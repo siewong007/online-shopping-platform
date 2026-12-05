@@ -51,6 +51,12 @@ async fn main() -> anyhow::Result<()> {
     let allow_legacy_unpaid_checkout = env::var("ALLOW_LEGACY_UNPAID_CHECKOUT")
         .map(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "true" | "1"))
         .unwrap_or(false);
+    let public_prices_enabled = env::var("PUBLIC_PRICES_ENABLED")
+        .map(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "true" | "1"))
+        .unwrap_or(false);
+    let public_product_images_enabled = env::var("PUBLIC_PRODUCT_IMAGES_ENABLED")
+        .map(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "true" | "1"))
+        .unwrap_or(false);
     let hitpay_is_production = env::var("HITPAY_MODE")
         .map(|value| value.trim().eq_ignore_ascii_case("production"))
         .unwrap_or(false);
@@ -122,6 +128,8 @@ async fn main() -> anyhow::Result<()> {
         requests_per_minute = rate_limiter.requests_per_minute,
         app_is_production,
         allow_legacy_unpaid_checkout,
+        public_prices_enabled,
+        public_product_images_enabled,
         "public route configuration resolved"
     );
     tracing::info!(
@@ -141,6 +149,8 @@ async fn main() -> anyhow::Result<()> {
             .with_trust_cloudflare_header(trust_cloudflare_header)
             .with_app_is_production(app_is_production)
             .with_allow_legacy_unpaid_checkout(allow_legacy_unpaid_checkout)
+            .with_public_prices_enabled(public_prices_enabled)
+            .with_public_product_images_enabled(public_product_images_enabled)
             .with_rate_limiter(rate_limiter)
             .with_turnstile(turnstile)
             .with_frontend_origin(frontend_origin_raw),
