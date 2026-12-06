@@ -11,6 +11,7 @@ The site currently operates in **showcase-first mode**:
 - `frontend/public/robots.txt` disallows `/shop`, `/admin`, and `/forbidden`.
 - `deploy/ekowayhardware.Caddyfile` blocks `POST /api/checkout` with `503`.
 - Backend `ALLOW_LEGACY_UNPAID_CHECKOUT` defaults to `false`, failing legacy `/api/checkout` closed with `410 Gone` unless explicitly enabled.
+- Backend `PUBLIC_STOREFRONT_ENABLED` defaults to `false`, returning `404` on `/api/storefront`, `/api/storefront/products/{id}`, `/api/offers`, and `/api/checkout/quote`, and omitting `/shop` and `/shop/products/*` from `/api/storefront/sitemap.xml`.
 - Backend `PAYMENT_ACTIVATION_MODE` defaults to `disabled`.
 
 ---
@@ -20,6 +21,7 @@ The site currently operates in **showcase-first mode**:
 ### Business & Payment Go-Live
 - **Owner sign-off to launch online shopping & admin**:
   - Flip `VITE_ENABLE_SHOP=true` and `VITE_ENABLE_ADMIN=true` in `.github/workflows/deploy-staging.yml` (for UAT) and `.github/workflows/deploy.yml` (for production).
+  - Set `PUBLIC_STOREFRONT_ENABLED=true` for staging/production backend Compose or `secrets.env` once ready to expose catalogue endpoints.
   - Remove `Disallow: /shop` from `frontend/public/robots.txt`.
 - **HitPay production verification**:
   - Complete HitPay Malaysia business verification and add production-only credentials (`PAYMENT_PRIMARY_PROVIDER=hitpay`, `HITPAY_MODE=production`, `HITPAY_PRODUCTION_API_KEY`, `HITPAY_PRODUCTION_WEBHOOK_SALT`) to the server's root-owned `secrets.env` (never reuse sandbox credentials).

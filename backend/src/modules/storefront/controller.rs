@@ -20,6 +20,9 @@ pub async fn storefront(
     State(state): State<AppState>,
     Query(query): Query<StorefrontQuery>,
 ) -> Result<Json<StorefrontPayload>, StatusCode> {
+    if !state.public_storefront_enabled {
+        return Err(StatusCode::NOT_FOUND);
+    }
     service::fetch_storefront(&state.pool, &query)
         .await
         .map(Json)
@@ -36,12 +39,16 @@ pub async fn sitemap(
         .unwrap_or_else(|_| "https://ekowayhardware.com".to_string());
     let trimmed_origin = origin.trim_end_matches('/');
 
-    let product_ids = service::fetch_published_product_ids(&state.pool)
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "sitemap query failed");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
+    let product_ids = if state.public_storefront_enabled {
+        service::fetch_published_product_ids(&state.pool)
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "sitemap query failed");
+                StatusCode::INTERNAL_SERVER_ERROR
+            })?
+    } else {
+        Vec::new()
+    };
 
     let mut xml = String::with_capacity(512 + product_ids.len() * 110);
     xml.push_str(
@@ -56,6 +63,9 @@ pub async fn sitemap(
         ("/terms", "0.3"),
         ("/privacy", "0.3"),
     ] {
+        if path == "/shop" && !state.public_storefront_enabled {
+            continue;
+        }
         let _ = writeln!(
             xml,
             "  <url><loc>{trimmed_origin}{path}</loc><priority>{priority}</priority></url>"

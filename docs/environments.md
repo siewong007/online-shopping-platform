@@ -43,6 +43,7 @@ Templates live in `backend/.env.example` and `frontend/.env.example`. Never comm
 | `APP_PORT` | No | `4000` | Port for Axum HTTP server |
 | `APP_ENV` | No | `development` | `development` or `production`; fails closed in production if Turnstile uses a non-Cloudflare URL or `ALLOW_LEGACY_UNPAID_CHECKOUT` is unset without test context |
 | `ALLOW_LEGACY_UNPAID_CHECKOUT` | No | `false` | Fail-closed gate for deprecated unpaid `POST /api/checkout` (returns `410 Gone` unless explicitly set `true` in non-production environments) |
+| `PUBLIC_STOREFRONT_ENABLED` | No | `false` | Fail-closed gate for public storefront endpoints (`/api/storefront`, `/api/storefront/products/{id}`, `/api/offers`, `/api/checkout/quote`) and `/shop` sitemap URLs while `VITE_ENABLE_SHOP=false` |
 | `FRONTEND_ORIGIN` | **Yes** | `http://localhost:5173` | Allowed CORS origin and redirect validation base (used for `#reset_token=` customer password-reset links) |
 | `PUBLIC_SITE_ORIGIN` | No | `https://ekowayhardware.com` | Canonical origin used by `/api/storefront/sitemap.xml` |
 | `ADMIN_SEED_PASSWORD` | No | Random on first boot | Initial password for seeded `admin` super admin (≥ 12 chars + complexity) |

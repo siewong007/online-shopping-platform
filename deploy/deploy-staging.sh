@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2034
 # Deploy online-shopping-platform (staging) on the AIC cloud VPS.
 #
 # Usage (as root):
@@ -7,7 +8,6 @@ set -Eeuo pipefail
 umask 077
 
 # Profile constants are consumed by sourced deploy-lib.sh; DEPLOY_* overrides support tests.
-# shellcheck disable=SC2034
 readonly DEPLOY_LOG_PREFIX="online-shopping-staging-deploy"
 readonly APP_DIR="${DEPLOY_APP_DIR:-/opt/online-shopping-staging}"
 readonly RELEASES_DIR="${DEPLOY_RELEASES_DIR:-$APP_DIR/releases}"

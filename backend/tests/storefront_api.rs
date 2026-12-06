@@ -1,6 +1,8 @@
 mod common;
 
-use axum::http::{Method, StatusCode};
+use axum::http::{HeaderValue, Method, StatusCode};
+use online_shopping_api::{app_state::AppState, routes};
+use serde_json::json;
 use sqlx::PgPool;
 
 async fn publish_seed_products(pool: &PgPool) {
@@ -233,4 +235,81 @@ async fn storefront_categories_param_filters_multiple_departments(pool: PgPool) 
             matches!(product["category_slug"].as_str(), Some("tools" | "paint"))
         })
     );
+}
+
+#[sqlx::test(fixtures("../db/seed.sql"))]
+async fn public_storefront_api_fails_closed_by_default(pool: PgPool) {
+    publish_seed_products(&pool).await;
+    let published_id = sqlx::query_scalar::<_, i32>(
+        "SELECT id FROM products WHERE featured = TRUE AND stock_quantity > 0 ORDER BY id LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("published product id");
+
+    let app = routes::build_router(
+        AppState::new(pool),
+        HeaderValue::from_static("http://localhost:5173"),
+    );
+
+    let (storefront_status, storefront_body) =
+        common::request(app.clone(), Method::GET, "/api/storefront", None, None).await;
+    assert_eq!(storefront_status, StatusCode::NOT_FOUND);
+    let storefront_text = storefront_body.to_string();
+    assert!(!storefront_text.contains("Milwaukee"));
+    assert!(!storefront_text.contains("price_cents"));
+    assert!(!storefront_text.contains("stock_quantity"));
+
+    let (pdp_status, _) = common::request(
+        app.clone(),
+        Method::GET,
+        &format!("/api/storefront/products/{published_id}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(pdp_status, StatusCode::NOT_FOUND);
+
+    let (quote_status, _) = common::request(
+        app.clone(),
+        Method::POST,
+        "/api/checkout/quote",
+        None,
+        Some(json!({
+            "items": [{ "product_id": published_id, "quantity": 1 }],
+            "fulfillment_method": "pickup"
+        })),
+    )
+    .await;
+    assert_eq!(quote_status, StatusCode::NOT_FOUND);
+
+    let (offers_status, _) =
+        common::request(app.clone(), Method::GET, "/api/offers", None, None).await;
+    assert_eq!(offers_status, StatusCode::NOT_FOUND);
+
+    let (sitemap_status, sitemap_body) = common::request(
+        app.clone(),
+        Method::GET,
+        "/api/storefront/sitemap.xml",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(sitemap_status, StatusCode::OK);
+    let xml = match &sitemap_body {
+        serde_json::Value::String(text) => text.clone(),
+        other => panic!("sitemap should arrive as raw XML text, got {other}"),
+    };
+    assert!(
+        xml.contains("<loc>https://ekowayhardware.com/</loc>"),
+        "{xml}"
+    );
+    assert!(
+        xml.contains("<loc>https://ekowayhardware.com/contact</loc>"),
+        "{xml}"
+    );
+    assert!(!xml.contains("/shop"), "{xml}");
+
+    let (health_status, _) = common::request(app, Method::GET, "/api/health", None, None).await;
+    assert_eq!(health_status, StatusCode::OK);
 }

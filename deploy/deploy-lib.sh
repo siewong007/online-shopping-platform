@@ -234,6 +234,8 @@ configure_caddy() {
 
 cleanup_old_releases() {
   local keep_current=$1 keep_previous=$2 directory basename
+  # RELEASES_DIR is defined in the sourcing deploy.sh / deploy-staging.sh.
+  # shellcheck disable=SC2153
   for directory in "$RELEASES_DIR"/*; do
     [[ -d "$directory" ]] || continue
     basename=${directory##*/}
