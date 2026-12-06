@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2034
 # Deploy online-shopping-platform (production) on the AIC cloud VPS.
 #
 # Usage (as root):
@@ -7,7 +8,6 @@ set -Eeuo pipefail
 umask 077
 
 # Paths and profile constants are consumed by sourced deploy-lib.sh; DEPLOY_* overrides support tests.
-# shellcheck disable=SC2034
 readonly DEPLOY_LOG_PREFIX="online-shopping-deploy"
 readonly APP_DIR="${DEPLOY_APP_DIR:-/opt/online-shopping}"
 readonly RELEASES_DIR="${DEPLOY_RELEASES_DIR:-$APP_DIR/releases}"
@@ -72,6 +72,8 @@ readonly RELEASE_HARD_MIN_ARRAY
 
 install_backup_components() {
   log "Installing encrypted backup components"
+  # RELEASE_DIR is assigned in sourced deploy-lib.sh.
+  # shellcheck disable=SC2153
   if ! install -m 0750 "$RELEASE_DIR/backup.sh" "$APP_DIR/backup.sh" \
     || ! install -m 0750 "$RELEASE_DIR/restore.sh" "$APP_DIR/restore.sh" \
     || ! install -m 0644 "$RELEASE_DIR/backup-capacity.sh" "$APP_DIR/backup-capacity.sh" \
