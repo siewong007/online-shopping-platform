@@ -100,7 +100,7 @@ fi
 # Negative test: missing backup-env-parser.sh fails payload verification
 # (verify_release_payload aborts via die/exit on a broken bundle, so it runs in a subshell)
 BAD_BUNDLE="$TMP/bad_bundle"
-cp -r "$BUNDLE_DIR" "$BAD_BUNDLE"
+cp -R "$BUNDLE_DIR" "$BAD_BUNDLE"
 rm -f "$BAD_BUNDLE/backup-env-parser.sh"
 if ( verify_release_payload "$BAD_BUNDLE" >/dev/null 2>&1 ); then
   FAIL=$((FAIL + 1))
@@ -112,7 +112,7 @@ fi
 
 # Negative test: missing preflight-backup.sh fails payload verification
 rm -rf "$BAD_BUNDLE"
-cp -r "$BUNDLE_DIR" "$BAD_BUNDLE"
+cp -R "$BUNDLE_DIR" "$BAD_BUNDLE"
 rm -f "$BAD_BUNDLE/preflight-backup.sh"
 if ( verify_release_payload "$BAD_BUNDLE" >/dev/null 2>&1 ); then
   FAIL=$((FAIL + 1))
@@ -125,7 +125,7 @@ fi
 # N3 negative: an EMPTY manifest must fail the independent hard-minimum count, even though every
 # bundle file (images, initdb, SHA256SUMS) is present.
 rm -rf "$BAD_BUNDLE"
-cp -r "$BUNDLE_DIR" "$BAD_BUNDLE"
+cp -R "$BUNDLE_DIR" "$BAD_BUNDLE"
 : > "$BAD_BUNDLE/release-components.txt"
 if ( verify_release_payload "$BAD_BUNDLE" >/dev/null 2>&1 ); then
   FAIL=$((FAIL + 1))
@@ -137,7 +137,7 @@ fi
 
 # N3 negative: a truncated manifest (only the first entry) must fail the hard-minimum count.
 rm -rf "$BAD_BUNDLE"
-cp -r "$BUNDLE_DIR" "$BAD_BUNDLE"
+cp -R "$BUNDLE_DIR" "$BAD_BUNDLE"
 head -n 1 "$BAD_BUNDLE/release-components.txt" > "$BAD_BUNDLE/release-components.txt.tmp"
 mv "$BAD_BUNDLE/release-components.txt.tmp" "$BAD_BUNDLE/release-components.txt"
 if ( verify_release_payload "$BAD_BUNDLE" >/dev/null 2>&1 ); then
@@ -215,14 +215,15 @@ while IFS=$'\t' read -r src target || [[ -n "$src" ]]; do
   cp "$ROOT/$src" "$STAGING_BUNDLE/$target"
 done < "$STAGING_MANIFEST"
 touch "$STAGING_BUNDLE/SHA256SUMS"
-if (
-  sed 's/\r$//' "$STAGING_BUNDLE/deploy.sh" > "$TMP/deploy_staging_test.sh"
-  cp "$STAGING_BUNDLE/deploy-lib.sh" "$TMP/deploy-lib.sh"
-  cp "$STAGING_BUNDLE/migrate.sh" "$TMP/migrate.sh"
-  # shellcheck disable=SC1090,SC1091
-  source "$TMP/deploy_staging_test.sh"
-  verify_release_payload "$STAGING_BUNDLE" >/dev/null 2>&1
-); then
+sed 's/\r$//' "$STAGING_BUNDLE/deploy.sh" > "$TMP/deploy_staging_test.sh"
+cp "$STAGING_BUNDLE/deploy-lib.sh" "$TMP/deploy-lib.sh"
+cp "$STAGING_BUNDLE/migrate.sh" "$TMP/migrate.sh"
+if bash -c '
+  set -Eeuo pipefail
+  # shellcheck disable=SC1090
+  source "$1"
+  verify_release_payload "$2" >/dev/null 2>&1
+' _ "$TMP/deploy_staging_test.sh" "$STAGING_BUNDLE"; then
   PASS=$((PASS + 1))
   echo "ok:   staging verify_release_payload accepts complete staging bundle"
 else
