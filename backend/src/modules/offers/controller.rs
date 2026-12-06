@@ -19,6 +19,9 @@ use super::{
 pub async fn public_offers(
     State(state): State<AppState>,
 ) -> Result<Json<PublicOffersPayload>, StatusCode> {
+    if !state.public_storefront_enabled {
+        return Err(StatusCode::NOT_FOUND);
+    }
     service::fetch_public_offers(&state.pool)
         .await
         .map(Json)

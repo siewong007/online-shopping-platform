@@ -222,6 +222,12 @@ pub async fn quote(
     State(state): State<AppState>,
     Json(input): Json<CheckoutQuoteInput>,
 ) -> Result<Json<CheckoutQuote>, error::HttpError> {
+    if !state.public_storefront_enabled {
+        return Err((
+            StatusCode::NOT_FOUND,
+            "Storefront is not enabled.".to_string(),
+        ));
+    }
     service::quote(&state.pool, &input)
         .await
         .map(Json)

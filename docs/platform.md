@@ -57,10 +57,10 @@ Shared controls on the Axum service:
 
 | Method | Path | Notes |
 |---|---|---|
-| `GET` | `/api/storefront` | Published catalogue |
-| `GET` | `/api/storefront/sitemap.xml` | URLs use `PUBLIC_SITE_ORIGIN` |
-| `GET` | `/api/storefront/products/{product_id}` | Detail plus verified-buyer reviews |
-| `GET` | `/api/offers` | Public promotions and vouchers |
+| `GET` | `/api/storefront` | Published catalogue (`404` while `PUBLIC_STOREFRONT_ENABLED=false`) |
+| `GET` | `/api/storefront/sitemap.xml` | URLs use `PUBLIC_SITE_ORIGIN` (omits `/shop` and `/shop/products/*` while `PUBLIC_STOREFRONT_ENABLED=false`) |
+| `GET` | `/api/storefront/products/{product_id}` | Detail plus verified-buyer reviews (`404` while `PUBLIC_STOREFRONT_ENABLED=false`) |
+| `GET` | `/api/offers` | Public promotions and vouchers (`404` while `PUBLIC_STOREFRONT_ENABLED=false`) |
 | `POST` | `/api/support/conversations` | Turnstile. Opens a guest thread |
 | `GET` | `/api/support/conversation` | Guest session thread |
 | `PUT` | `/api/support/conversation` | Close the guest thread |
@@ -69,7 +69,7 @@ Shared controls on the Axum service:
 | `GET` | `/api/customer-portal/lookup` | Guest lookup by email and order id. Returns that order only. 5 attempts per email and 30 per IP per 10 minutes. Loyalty profile is omitted |
 | `POST` | `/api/checkout` | Turnstile. Legacy unpaid checkout. `410 Gone` unless `ALLOW_LEGACY_UNPAID_CHECKOUT=true` outside production. Caddy also returns `503` for this path in production until launch |
 | `POST` | `/api/checkout/payment` | Turnstile. Gateway checkout. Obeys `PAYMENT_ACTIVATION_MODE` |
-| `POST` | `/api/checkout/quote` | Rate limit only. No Turnstile, because the storefront re-quotes on cart edits and Turnstile tokens are single-use |
+| `POST` | `/api/checkout/quote` | Rate limit only. No Turnstile, because the storefront re-quotes on cart edits and Turnstile tokens are single-use (`404` while `PUBLIC_STOREFRONT_ENABLED=false`) |
 | `POST` | `/api/account/register` | Turnstile |
 | `POST` | `/api/account/login` | Turnstile |
 | `POST` | `/api/account/password-reset/request` | Turnstile. Link uses `#reset_token=` on `FRONTEND_ORIGIN` |

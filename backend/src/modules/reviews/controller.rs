@@ -14,6 +14,12 @@ pub async fn product_detail(
     identity: Option<CustomerIdentity>,
     Path(product_id): Path<i32>,
 ) -> Result<Json<ProductDetailPayload>, error::HttpError> {
+    if !state.public_storefront_enabled {
+        return Err((
+            StatusCode::NOT_FOUND,
+            "Storefront is not enabled.".to_string(),
+        ));
+    }
     let customer_account_id = identity.map(|identity| identity.customer_account_id);
     let payload = service::fetch_product_detail(&state.pool, product_id, customer_account_id)
         .await
