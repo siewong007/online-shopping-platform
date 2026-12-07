@@ -60,6 +60,9 @@ pub async fn health(
                    payment_gateway_events.id,
                    payment_refunds.id,
                    payment_stock_exceptions.id,
+                   payment_stock_exceptions.resolved_by,
+                   order_returns.id,
+                   order_return_items.id,
                    portal_lookup_attempts.id,
                    admin_login_failures.id,
                    email_outbox.id,
@@ -85,6 +88,8 @@ pub async fn health(
             CROSS JOIN payment_gateway_events
             CROSS JOIN payment_refunds
             CROSS JOIN payment_stock_exceptions
+            CROSS JOIN order_returns
+            CROSS JOIN order_return_items
             CROSS JOIN portal_lookup_attempts
             CROSS JOIN admin_login_failures
             CROSS JOIN email_outbox

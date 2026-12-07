@@ -68,6 +68,36 @@ describe("shared HTTP errors", () => {
     expect(error.message).toBe("The service took too long to respond. Try again.");
   });
 
+  test("honors custom timeoutMs overrides for slow import and gateway requests", async () => {
+    jest.useFakeTimers();
+    let aborted = false;
+    globalThis.fetch = mockFetch(
+      (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              aborted = true;
+              reject(init.signal?.reason);
+            },
+            { once: true }
+          );
+        })
+    );
+
+    const pending = requestJson("/api/admin/catalogue-import", { timeoutMs: 35_000 }).catch(
+      (caught: unknown) => caught
+    );
+    jest.advanceTimersByTime(15_000);
+    await Promise.resolve();
+    expect(aborted).toBe(false);
+
+    jest.advanceTimersByTime(20_000);
+    const error = expectApiError(await pending);
+    expect(aborted).toBe(true);
+    expect(error).toMatchObject({ code: "TIMEOUT", isNetworkError: true });
+  });
+
   test("treats caller cancellation separately from an outage", async () => {
     const unavailable = mock(() => undefined);
     const controller = new AbortController();

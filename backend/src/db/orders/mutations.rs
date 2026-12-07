@@ -461,50 +461,69 @@ pub async fn update_order(pool: &PgPool, order_id: i32, input: &CreateOrderInput
             SELECT promotion_id, voucher_id
             FROM order_offer_redemptions
             WHERE order_id = $1
+            ORDER BY id
             "#,
         )
         .bind(order_id)
         .fetch_all(&mut *tx)
         .await?;
 
-        for (promotion_id, voucher_id) in redemptions {
-            if let Some(promotion_id) = promotion_id {
-                let updated = sqlx::query(
-                    r#"
-                    UPDATE promotions
-                    SET redemption_count = redemption_count + 1,
-                        updated_at = now()
-                    WHERE id = $1
-                      AND (max_redemptions IS NULL OR redemption_count < max_redemptions)
-                    "#,
-                )
-                .bind(promotion_id)
-                .execute(&mut *tx)
-                .await?;
-                if updated.rows_affected() == 0 {
-                    bail!(
-                        "Promotion {promotion_id} has reached its redemption limit; stock cannot be reacquired."
-                    );
-                }
+        let mut promotion_ids: Vec<i32> = redemptions
+            .iter()
+            .filter_map(|(promotion_id, _)| *promotion_id)
+            .collect();
+        promotion_ids.sort_unstable();
+        promotion_ids.dedup();
+
+        let mut voucher_ids: Vec<i32> = redemptions
+            .iter()
+            .filter_map(|(_, voucher_id)| *voucher_id)
+            .collect();
+        voucher_ids.sort_unstable();
+        voucher_ids.dedup();
+
+        for promotion_id in promotion_ids {
+            let updated = sqlx::query(
+                r#"
+                UPDATE promotions
+                SET redemption_count = redemption_count + 1,
+                    updated_at = now()
+                WHERE id = $1
+                  AND is_active = TRUE
+                  AND (starts_at IS NULL OR starts_at <= now())
+                  AND (ends_at IS NULL OR ends_at >= now())
+                  AND (max_redemptions IS NULL OR redemption_count < max_redemptions)
+                "#,
+            )
+            .bind(promotion_id)
+            .execute(&mut *tx)
+            .await?;
+            if updated.rows_affected() == 0 {
+                bail!(
+                    "Promotion {promotion_id} is inactive, expired, or has reached its redemption limit; stock cannot be reacquired."
+                );
             }
-            if let Some(voucher_id) = voucher_id {
-                let updated = sqlx::query(
-                    r#"
-                    UPDATE vouchers
-                    SET redemption_count = redemption_count + 1,
-                        updated_at = now()
-                    WHERE id = $1
-                      AND (max_redemptions IS NULL OR redemption_count < max_redemptions)
-                    "#,
-                )
-                .bind(voucher_id)
-                .execute(&mut *tx)
-                .await?;
-                if updated.rows_affected() == 0 {
-                    bail!(
-                        "Voucher {voucher_id} has reached its redemption limit; stock cannot be reacquired."
-                    );
-                }
+        }
+        for voucher_id in voucher_ids {
+            let updated = sqlx::query(
+                r#"
+                UPDATE vouchers
+                SET redemption_count = redemption_count + 1,
+                    updated_at = now()
+                WHERE id = $1
+                  AND is_active = TRUE
+                  AND (starts_at IS NULL OR starts_at <= now())
+                  AND (ends_at IS NULL OR ends_at >= now())
+                  AND (max_redemptions IS NULL OR redemption_count < max_redemptions)
+                "#,
+            )
+            .bind(voucher_id)
+            .execute(&mut *tx)
+            .await?;
+            if updated.rows_affected() == 0 {
+                bail!(
+                    "Voucher {voucher_id} is inactive, expired, or has reached its redemption limit; stock cannot be reacquired."
+                );
             }
         }
     }
@@ -707,14 +726,13 @@ pub async fn update_order(pool: &PgPool, order_id: i32, input: &CreateOrderInput
         .ok_or_else(|| anyhow!("Order {order_id} does not exist."))
 }
 
-pub(crate) async fn release_order_offers_and_stock(
+pub(crate) async fn release_order_offers_only(
     conn: &mut PgConnection,
     order_id: i32,
 ) -> Result<()> {
-    let row = sqlx::query_as::<_, (bool, bool)>(
+    let offers_released = sqlx::query_scalar::<_, bool>(
         r#"
-        SELECT stock_released_at IS NOT NULL,
-               offers_released_at IS NOT NULL
+        SELECT offers_released_at IS NOT NULL
         FROM orders
         WHERE id = $1
         FOR UPDATE
@@ -724,17 +742,9 @@ pub(crate) async fn release_order_offers_and_stock(
     .fetch_optional(&mut *conn)
     .await?;
 
-    let Some((stock_released, offers_released)) = row else {
+    let Some(offers_released) = offers_released else {
         return Ok(());
     };
-
-    if !stock_released {
-        restock_order_items(conn, order_id).await?;
-        sqlx::query("UPDATE orders SET stock_released_at = now() WHERE id = $1")
-            .bind(order_id)
-            .execute(&mut *conn)
-            .await?;
-    }
 
     if !offers_released {
         let redemptions = sqlx::query_as::<_, (Option<i32>, Option<i32>)>(
@@ -797,6 +807,37 @@ pub(crate) async fn release_order_offers_and_stock(
     }
 
     Ok(())
+}
+
+pub(crate) async fn release_order_offers_and_stock(
+    conn: &mut PgConnection,
+    order_id: i32,
+) -> Result<()> {
+    let stock_released = sqlx::query_scalar::<_, bool>(
+        r#"
+        SELECT stock_released_at IS NOT NULL
+        FROM orders
+        WHERE id = $1
+        FOR UPDATE
+        "#,
+    )
+    .bind(order_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+
+    let Some(stock_released) = stock_released else {
+        return Ok(());
+    };
+
+    if !stock_released {
+        restock_order_items(conn, order_id).await?;
+        sqlx::query("UPDATE orders SET stock_released_at = now() WHERE id = $1")
+            .bind(order_id)
+            .execute(&mut *conn)
+            .await?;
+    }
+
+    release_order_offers_only(conn, order_id).await
 }
 
 pub async fn delete_order(pool: &PgPool, order_id: i32) -> Result<()> {
@@ -1122,7 +1163,13 @@ pub async fn update_order_fulfillment(
             .execute(&mut *tx)
             .await?;
             reverse_order_loyalty_on_full_refund(&mut tx, order_id).await?;
-            release_order_offers_and_stock(&mut tx, order_id).await?;
+            // Per docs/refund-restock-policy.md, only orders never picked (`received`) may
+            // auto-restock on cancel; post-picking cancellations require an inspected return.
+            if current_status == "received" {
+                release_order_offers_and_stock(&mut tx, order_id).await?;
+            } else {
+                release_order_offers_only(&mut tx, order_id).await?;
+            }
         }
     }
 

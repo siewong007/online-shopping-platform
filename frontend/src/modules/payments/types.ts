@@ -54,3 +54,27 @@ export type GatewayRefundResult = {
   status: string;
   duplicate: boolean;
 };
+
+export type PaymentStockException = {
+  id: number;
+  payment_id: number;
+  order_id: number;
+  customer_name: string;
+  customer_email: string;
+  order_fulfillment_status: string;
+  order_stock_released: boolean;
+  payment_amount_cents: number;
+  payment_status: string;
+  kind: string;
+  details: string;
+  created_at: string;
+  resolved_at: string | null;
+  resolved_by: string;
+  resolution_action: string;
+  resolution_note: string;
+};
+
+export type ResolvePaymentStockExceptionInput = {
+  action: "reacquire_stock" | "acknowledge";
+  note: string;
+};

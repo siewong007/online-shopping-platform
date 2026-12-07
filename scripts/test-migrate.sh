@@ -53,6 +53,16 @@ if [[ -n "$sql_query" ]]; then
       ver=$(printf '%s' "$sql_query" | sed -E 's/.*version = ([0-9]+).*/\1/')
       awk -F'|' -v v="$ver" '$1 == v { print $3; exit }' "$STATE_DIR/ledger"
       ;;
+    "SELECT (COUNT(*) = 44"*)
+      count=$(wc -l < "$STATE_DIR/ledger" | tr -d ' ')
+      if [[ "$count" == "44" ]] \
+        && grep -q '^1|0001_initial\.sql|77ab81837d5cb2dc3cf2ec12ec25584c520b9bb157a4216151cbc40e69d33225$' "$STATE_DIR/ledger" \
+        && grep -qE '^44\|0044_security_integrity_hardening\.sql\|(314fb28feb9278357c36a7dcb857f28eb9c92fe8830e637d85d8c567d4f7f662|fcf50d93c523b858b229953b0fc61539a96af0621b7954aeae79739e6ba3384f)$' "$STATE_DIR/ledger"; then
+        echo "t"
+      else
+        echo "f"
+      fi
+      ;;
     *)
       echo "unexpected scalar query: $sql_query" >&2
       exit 99
@@ -64,6 +74,11 @@ fi
 stdin_sql=$(cat)
 if printf '%s' "$stdin_sql" | grep -q 'CREATE TABLE IF NOT EXISTS app_schema_migrations'; then
   exit 0
+fi
+if printf '%s' "$stdin_sql" | grep -q 'DELETE FROM app_schema_migrations WHERE version BETWEEN 1 AND 44'; then
+  awk -F'|' '$1 < 1 || $1 > 44' "$STATE_DIR/ledger" > "$STATE_DIR/ledger.tmp"
+  mv "$STATE_DIR/ledger.tmp" "$STATE_DIR/ledger"
+  printf 'rebaseline:0001..0044\n' >> "$STATE_DIR/calls.log"
 fi
 if printf '%s' "$stdin_sql" | grep -q 'INSERT INTO app_schema_migrations'; then
   line=$(printf '%s' "$stdin_sql" | grep 'INSERT INTO app_schema_migrations' | tail -n 1)
@@ -150,6 +165,38 @@ expect_fail "checksum_mismatch_fails_closed" "checksum mismatch" \
 : > "$STATE/ledger"
 echo "t" > "$STATE/has_categories"
 expect_fail "empty_ledger_guard_fails_closed" "app_schema_migrations is empty" \
+  bash "$MIGRATE_SH" --database-url "postgres://stub/db" --migrations-dir "$MIGS"
+
+# 6. Pre-squash 44-row ledger re-baselines cleanly when 0001_schema.sql matches exact canonical digest
+seed_legacy_44_ledger() {
+  : > "$STATE/ledger"
+  printf '1|0001_initial.sql|77ab81837d5cb2dc3cf2ec12ec25584c520b9bb157a4216151cbc40e69d33225\n' >> "$STATE/ledger"
+  local i
+  for (( i = 2; i <= 43; i++ )); do
+    printf '%d|%04d_legacy.sql|legacy_%04d\n' "$i" "$i" "$i" >> "$STATE/ledger"
+  done
+  printf '44|0044_security_integrity_hardening.sql|314fb28feb9278357c36a7dcb857f28eb9c92fe8830e637d85d8c567d4f7f662\n' >> "$STATE/ledger"
+}
+
+cp "$ROOT/backend/migrations/0001_schema.sql" "$MIGS/0001_schema.sql"
+rm -f "$MIGS/0002_add_feature.sql"
+seed_legacy_44_ledger
+cat > "$MIGS/0002_add_feature.sql" <<'SQL'
+ALTER TABLE categories ADD COLUMN active BOOLEAN NOT NULL DEFAULT TRUE;
+SQL
+: > "$STATE/calls.log"
+expect_ok "legacy_44_ledger_rebaselines_and_applies_0002" \
+  bash "$MIGRATE_SH" --database-url "postgres://stub/db" --migrations-dir "$MIGS"
+[[ "$(tr '\n' ',' < "$STATE/calls.log")" == "rebaseline:0001..0044,apply:0001_schema.sql,apply:0002_add_feature.sql," ]] \
+  || { FAIL=$((FAIL + 1)); echo "FAIL: unexpected calls on legacy re-baseline: $(cat "$STATE/calls.log")"; }
+[[ "$(grep '^1|' "$STATE/ledger")" == "1|0001_schema.sql|89f48d355b717f1bbeede0663efc41884976050714387835011b8d582358de82" ]] \
+  || { FAIL=$((FAIL + 1)); echo "FAIL: ledger version 1 not re-baselined: $(grep '^1|' "$STATE/ledger")"; }
+
+# 7. Pre-squash 44-row ledger rejects a tampered 0001_schema.sql cleanly
+seed_legacy_44_ledger
+echo "-- tampered" >> "$MIGS/0001_schema.sql"
+rm -f "$MIGS/0002_add_feature.sql"
+expect_fail "legacy_44_ledger_rejects_tampered_baseline" "checksum mismatch" \
   bash "$MIGRATE_SH" --database-url "postgres://stub/db" --migrations-dir "$MIGS"
 
 echo

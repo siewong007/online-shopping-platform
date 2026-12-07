@@ -2,8 +2,9 @@ use super::sync::{
     release_unpaid_order_stock, resolve_late_paid_stock, sync_order_payment_status_with_options,
 };
 use super::{
-    GatewayEventOutcome, GatewayPaymentRecord, GatewayPaymentStatus, VerifiedGatewayEventOutcome,
-    VerifiedGatewayPaymentEvent, gateway_idempotency_key, normalize_gateway_currency,
+    GatewayEventOutcome, GatewayPaymentRecord, GatewayPaymentStatus, GatewayRefundSync,
+    VerifiedGatewayEventOutcome, VerifiedGatewayPaymentEvent, gateway_idempotency_key,
+    normalize_gateway_currency,
 };
 use anyhow::{Result, bail};
 use sqlx::PgPool;
@@ -357,6 +358,16 @@ pub async fn apply_verified_gateway_payment_event(
     pool: &PgPool,
     event: &VerifiedGatewayPaymentEvent<'_>,
 ) -> Result<VerifiedGatewayEventOutcome> {
+    apply_verified_gateway_payment_event_with_refund(pool, event, None).await
+}
+
+/// Atomically applies an already-authenticated provider event alongside any reported refund
+/// totals so webhook/reconciliation deduplication and refund settlement share one transaction.
+pub async fn apply_verified_gateway_payment_event_with_refund(
+    pool: &PgPool,
+    event: &VerifiedGatewayPaymentEvent<'_>,
+    refund_sync: Option<GatewayRefundSync>,
+) -> Result<VerifiedGatewayEventOutcome> {
     let provider = event.provider.trim().to_ascii_lowercase();
     let currency = normalize_gateway_currency(event.currency)?;
     if event.event_key.trim().is_empty() || event.event_key.len() > 256 {
@@ -505,6 +516,22 @@ pub async fn apply_verified_gateway_payment_event(
         }
     }
 
+    let mut newly_refunded = None;
+    if let Some(sync) = refund_sync
+        && (sync.provider_refunded_cents.is_some() || sync.provider_reports_refunded)
+    {
+        let delta = super::refunds::settle_reconciled_gateway_refunds_tx(
+            &mut tx,
+            payment_id,
+            sync.provider_refunded_cents,
+            sync.provider_reports_refunded,
+        )
+        .await?;
+        if delta > 0 {
+            newly_refunded = Some((order_id, delta));
+        }
+    }
+
     sqlx::query(
         r#"
         INSERT INTO payment_gateway_events
@@ -532,7 +559,7 @@ pub async fn apply_verified_gateway_payment_event(
     Ok(VerifiedGatewayEventOutcome {
         event: GatewayEventOutcome::Applied,
         newly_captured_order_id: captured_now.then_some(order_id),
-        newly_refunded: None,
+        newly_refunded,
     })
 }
 

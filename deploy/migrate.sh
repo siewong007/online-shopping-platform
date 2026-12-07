@@ -121,6 +121,30 @@ if [[ "$initial_mig_count" == "0" && "$has_existing" == "t" ]]; then
   exit 1
 fi
 
+# Re-baseline the pre-squash 44-migration ledger (commit 116354e consolidated 0001..0044 into
+# 0001_schema.sql with identical DDL). Verify both the live DB ledger endpoints (0001_initial and
+# 0044_security_integrity_hardening) and the exact current 0001_schema.sql SHA-256 before swapping.
+LEGACY_SQUASH_FIRST_CHECKSUM="77ab81837d5cb2dc3cf2ec12ec25584c520b9bb157a4216151cbc40e69d33225"
+LEGACY_SQUASH_LAST_CHECKSUM_LF="314fb28feb9278357c36a7dcb857f28eb9c92fe8830e637d85d8c567d4f7f662"
+LEGACY_SQUASH_LAST_CHECKSUM_CRLF="fcf50d93c523b858b229953b0fc61539a96af0621b7954aeae79739e6ba3384f"
+CONSOLIDATED_BASELINE_CHECKSUM="89f48d355b717f1bbeede0663efc41884976050714387835011b8d582358de82"
+
+if [[ "$initial_mig_count" == "44" && -f "$MIGRATIONS_DIR/0001_schema.sql" ]]; then
+  baseline_checksum=$(sha256_file "$MIGRATIONS_DIR/0001_schema.sql")
+  if [[ "$baseline_checksum" == "$CONSOLIDATED_BASELINE_CHECKSUM" ]]; then
+    is_verified_legacy=$(run_psql_scalar "SELECT (COUNT(*) = 44 AND MIN(version) = 1 AND MAX(version) = 44 AND BOOL_OR(version = 1 AND filename = '0001_initial.sql' AND checksum = '$LEGACY_SQUASH_FIRST_CHECKSUM') AND BOOL_OR(version = 44 AND filename = '0044_security_integrity_hardening.sql' AND checksum IN ('$LEGACY_SQUASH_LAST_CHECKSUM_LF', '$LEGACY_SQUASH_LAST_CHECKSUM_CRLF'))) FROM app_schema_migrations" | tr -d '[:space:]')
+    if [[ "$is_verified_legacy" == "t" ]]; then
+      echo "Re-baselining verified pre-squash migration ledger (0001..0044) to 0001_schema.sql"
+      run_psql_stdin <<SQL >/dev/null
+BEGIN;
+DELETE FROM app_schema_migrations WHERE version BETWEEN 1 AND 44;
+INSERT INTO app_schema_migrations (version, filename, checksum) VALUES (1, '0001_schema.sql', '$CONSOLIDATED_BASELINE_CHECKSUM');
+COMMIT;
+SQL
+    fi
+  fi
+fi
+
 shopt -s nullglob
 migrations=("$MIGRATIONS_DIR"/[0-9][0-9][0-9][0-9]_*.sql)
 shopt -u nullglob

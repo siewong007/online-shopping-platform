@@ -29,19 +29,24 @@ import type {
   CreateCustomerPortalProfileInput,
   CreateInvoiceFromOrderInput,
   CreateOrderInput,
+  CreateOrderReturnInput,
   CreatePaymentInput,
   CreateProductInput,
   CreateRoleInput,
   CustomerPortalProfile,
   GatewayReconciliationResult,
   GatewayRefundResult,
+  InspectOrderReturnInput,
   Invoice,
   Order,
+  OrderReturn,
   Payment,
+  PaymentStockException,
   PermissionsPayload,
   Product,
   RecordInvoicePaymentInput,
   RefundPaymentInput,
+  ResolvePaymentStockExceptionInput,
   Role,
   RolePagePermission,
   SalesRecord,
@@ -256,7 +261,9 @@ export function AdminShell({
   const [operationalOrders, setOperationalOrders] = useState<Order[]>([]);
   const [ordersNextCursor, setOrdersNextCursor] = useState<number | null>(null);
   const [isLoadingMoreOrders, setIsLoadingMoreOrders] = useState(false);
+  const [orderReturns, setOrderReturns] = useState<OrderReturn[]>([]);
   const [payments, setPayments] = useState<Payment[]>([]);
+  const [stockExceptions, setStockExceptions] = useState<PaymentStockException[]>([]);
   const [sales, setSales] = useState<SalesRecord[]>([]);
   const [salesNextCursor, setSalesNextCursor] = useState<number | null>(null);
   const [isLoadingMoreSales, setIsLoadingMoreSales] = useState(false);
@@ -349,7 +356,9 @@ export function AdminShell({
     operationalInvoicesData,
     ordersData,
     operationalOrdersData,
+    orderReturnsData,
     paymentsData,
+    stockExceptionsData,
     permissionsData,
     promotionsData,
     salesData,
@@ -367,7 +376,9 @@ export function AdminShell({
     operationalInvoicesData?: Invoice[];
     ordersData: PagedResponse<Order>;
     operationalOrdersData?: Order[];
+    orderReturnsData?: OrderReturn[];
     paymentsData: Payment[];
+    stockExceptionsData?: PaymentStockException[];
     permissionsData: PermissionsPayload;
     promotionsData: Promotion[];
     salesData: PagedResponse<SalesRecord>;
@@ -389,7 +400,9 @@ export function AdminShell({
     setOrders(ordersData.items);
     setOrdersNextCursor(ordersData.next_cursor);
     setOperationalOrders(operationalOrdersData ?? ordersData.items);
+    setOrderReturns(orderReturnsData ?? []);
     setPayments(paymentsData);
+    setStockExceptions(stockExceptionsData ?? []);
     setSales(salesData.items);
     setSalesNextCursor(salesData.next_cursor);
     setSalesSummary(salesSummaryData);
@@ -512,27 +525,41 @@ export function AdminShell({
                   setOrders([]);
                   setOrdersNextCursor(null);
                   setOperationalOrders([]);
+                  if (!canAccess(effectivePermissions, roleId, "admin-inventory", "read")) {
+                    setOrderReturns([]);
+                  }
                   break;
                 }
-                const [ordersData, operationalOrdersPage] = await Promise.all([
+                const canReadReturns =
+                  canAccess(effectivePermissions, roleId, "admin-orders", "read") ||
+                  canAccess(effectivePermissions, roleId, "admin-fulfillment", "read") ||
+                  canAccess(effectivePermissions, roleId, "admin-inventory", "read");
+                const [ordersData, operationalOrdersPage, returnsData] = await Promise.all([
                   adminApi.fetchOrders({ q: activeOrdersQuery }),
-                  activeOrdersQuery ? adminApi.fetchOrders() : Promise.resolve(null)
+                  activeOrdersQuery ? adminApi.fetchOrders() : Promise.resolve(null),
+                  canReadReturns ? adminApi.fetchOrderReturns() : Promise.resolve([])
                 ]);
                 if (adminSessionGenerationRef.current !== sessionGeneration) return;
                 setOrders(ordersData.items);
                 setOrdersNextCursor(ordersData.next_cursor);
                 setOperationalOrders(operationalOrdersPage?.items ?? ordersData.items);
+                setOrderReturns(returnsData);
                 break;
               }
               case "payments": {
                 if (!canAccess(effectivePermissions, roleId, "admin-payments", "read")) {
                   if (adminSessionGenerationRef.current !== sessionGeneration) return;
                   setPayments([]);
+                  setStockExceptions([]);
                   break;
                 }
-                const paymentsData = await adminApi.fetchPayments();
+                const [paymentsData, exceptionsData] = await Promise.all([
+                  adminApi.fetchPayments(),
+                  adminApi.fetchPaymentStockExceptions()
+                ]);
                 if (adminSessionGenerationRef.current !== sessionGeneration) return;
                 setPayments(paymentsData);
+                setStockExceptions(exceptionsData);
                 break;
               }
               case "sales": {
@@ -714,7 +741,9 @@ export function AdminShell({
       catalogData,
       dashboardData,
       ordersData,
+      orderReturnsData,
       paymentsData,
+      stockExceptionsData,
       promotionsData,
       salesData,
       salesSummaryData,
@@ -729,7 +758,9 @@ export function AdminShell({
       adminApi.fetchAdminCatalog(),
       adminApi.fetchAdminDashboard(),
       adminApi.fetchOrders(),
+      adminApi.fetchOrderReturns(),
       adminApi.fetchPayments(),
+      adminApi.fetchPaymentStockExceptions(),
       adminApi.fetchPromotions(),
       adminApi.fetchSales(),
       adminApi.fetchSalesSummary(),
@@ -750,7 +781,9 @@ export function AdminShell({
       catalogData,
       dashboardData,
       ordersData,
+      orderReturnsData,
       paymentsData,
+      stockExceptionsData,
       promotionsData,
       salesData,
       salesSummaryData,
@@ -902,7 +935,9 @@ export function AdminShell({
     setOrders([]);
     setOrdersNextCursor(null);
     setOperationalOrders([]);
+    setOrderReturns([]);
     setPayments([]);
+    setStockExceptions([]);
     setSales([]);
     setSalesNextCursor(null);
     setSalesSummary(null);
@@ -1567,6 +1602,78 @@ export function AdminShell({
       ...current
     ]);
     return result;
+  };
+
+  const resolveStockException = async (
+    exceptionId: number,
+    input: ResolvePaymentStockExceptionInput
+  ): Promise<PaymentStockException> => {
+    const { resolvePaymentStockException: resolveRequest } = await loadAdminApi();
+    const resolved = await resolveRequest(exceptionId, input);
+
+    setStockExceptions((current) =>
+      current.map((item) => (item.id === resolved.id ? resolved : item))
+    );
+    syncOrdersAfterMutation();
+    syncPaymentsAfterMutation();
+    syncDashboardAfterMutation();
+    if (input.action === "reacquire_stock") {
+      void refreshCatalog();
+    }
+    setActivityFeed((current) => [
+      {
+        happened_at: "Now",
+        detail: `Stock exception #${resolved.id} for order #${resolved.order_id} resolved (${resolved.resolution_action}).`
+      },
+      ...current
+    ]);
+    return resolved;
+  };
+
+  const createOrderReturn = async (
+    orderId: number,
+    input: CreateOrderReturnInput
+  ): Promise<OrderReturn> => {
+    const { createOrderReturn: createReturnRequest } = await loadAdminApi();
+    const created = await createReturnRequest(orderId, input);
+
+    setOrderReturns((current) => {
+      const exists = current.some((item) => item.id === created.id);
+      return exists
+        ? current.map((item) => (item.id === created.id ? created : item))
+        : [created, ...current];
+    });
+    setActivityFeed((current) => [
+      {
+        happened_at: "Now",
+        detail: `Return #${created.id} logged for order #${created.order_id}.`
+      },
+      ...current
+    ]);
+    return created;
+  };
+
+  const inspectOrderReturn = async (
+    returnId: number,
+    input: InspectOrderReturnInput
+  ): Promise<OrderReturn> => {
+    const { inspectOrderReturn: inspectReturnRequest } = await loadAdminApi();
+    const inspected = await inspectReturnRequest(returnId, input);
+
+    setOrderReturns((current) =>
+      current.map((item) => (item.id === inspected.id ? inspected : item))
+    );
+    syncDashboardAfterMutation();
+    void refreshCatalog();
+    const totalAccepted = inspected.items.reduce((sum, item) => sum + item.accepted_quantity, 0);
+    setActivityFeed((current) => [
+      {
+        happened_at: "Now",
+        detail: `Return #${inspected.id} for order #${inspected.order_id} inspected (${totalAccepted} unit(s) restocked).`
+      },
+      ...current
+    ]);
+    return inspected;
   };
 
   const updateSalesDetails = async (
@@ -2325,6 +2432,7 @@ export function AdminShell({
         onCreateCategory={createCategory}
         onCreateCustomerPortalProfile={createCustomerPortalProfile}
         onCreateInvoiceFromOrder={createInvoiceFromOrder}
+        onCreateOrderReturn={createOrderReturn}
         onCreatePayment={createPayment}
         onCreateProduct={createProduct}
         onCreatePromotion={createPromotion}
@@ -2339,6 +2447,7 @@ export function AdminShell({
         onDeleteRole={deleteRole}
         onDeleteVoucher={deleteVoucher}
         onExportAutoCountInvoices={exportAutoCountInvoices}
+        onInspectOrderReturn={inspectOrderReturn}
         onLogout={() => void handleAdminLogout()}
         onLoadMoreCustomerProfiles={() => void loadMoreCustomerProfiles()}
         onLoadMoreInvoices={() => void loadMoreInvoices()}
@@ -2350,6 +2459,7 @@ export function AdminShell({
         onRefreshCatalog={refreshCatalog}
         onRefreshData={refreshAdminData}
         onRefundPayment={refundPayment}
+        onResolveStockException={resolveStockException}
         onResetAdminUserMfa={resetAdminUserMfa}
         onResetAdminUserPassword={resetAdminUserPassword}
         onSetAdminUserActive={setAdminUserActive}
@@ -2376,9 +2486,11 @@ export function AdminShell({
         operationalInvoices={operationalInvoices}
         operationalOrders={operationalOrders}
         orders={orders}
+        orderReturns={orderReturns}
         ordersSearchQuery={ordersSearchQuery}
         onOrdersSearchQueryChange={setOrdersSearchQuery}
         payments={payments}
+        stockExceptions={stockExceptions}
         invoices={invoices}
         invoicesSearchQuery={invoicesSearchQuery}
         onInvoicesSearchQueryChange={setInvoicesSearchQuery}

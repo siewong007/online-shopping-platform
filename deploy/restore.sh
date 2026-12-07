@@ -136,7 +136,8 @@ verify_restore() {
        admin_sessions.last_seen_at,
        admin_mfa_factors.admin_user_id, customer_mfa_factors.customer_account_id,
        payment_activation_grants.id, payment_gateway_events.id, payment_refunds.id,
-       payment_stock_exceptions.id, portal_lookup_attempts.id, admin_login_failures.id,
+       payment_stock_exceptions.id, payment_stock_exceptions.resolved_by, order_returns.id,
+       order_return_items.id, portal_lookup_attempts.id, admin_login_failures.id,
        email_outbox.id, customer_password_reset_tokens.id, customer_auth_throttles.id
 FROM payments CROSS JOIN orders CROSS JOIN order_sales_meta CROSS JOIN invoices CROSS JOIN invoice_payments
 CROSS JOIN products CROSS JOIN product_image_metadata CROSS JOIN product_image_history
@@ -145,6 +146,7 @@ CROSS JOIN order_shipping_addresses CROSS JOIN shipments CROSS JOIN customer_ses
 CROSS JOIN admin_sessions CROSS JOIN admin_mfa_factors CROSS JOIN customer_mfa_factors
 CROSS JOIN payment_activation_grants CROSS JOIN payment_gateway_events
 CROSS JOIN payment_refunds CROSS JOIN payment_stock_exceptions
+CROSS JOIN order_returns CROSS JOIN order_return_items
 CROSS JOIN portal_lookup_attempts CROSS JOIN admin_login_failures CROSS JOIN email_outbox
 CROSS JOIN customer_password_reset_tokens CROSS JOIN customer_auth_throttles
 LEFT JOIN product_reviews ON product_reviews.product_id = products.id WHERE FALSE LIMIT 0'

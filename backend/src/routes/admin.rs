@@ -128,6 +128,26 @@ pub(super) fn router(state: &AppState) -> Router<AppState> {
             put(orders::controller::admin_update_order_fulfillment),
         )
         .route(
+            "/api/admin/orders/{order_id}/returns",
+            post(orders::controller::admin_create_order_return),
+        )
+        .route(
+            "/api/admin/returns",
+            get(orders::controller::admin_list_returns),
+        )
+        .route(
+            "/api/admin/returns/{return_id}/inspect",
+            post(orders::controller::admin_inspect_order_return),
+        )
+        .route(
+            "/api/admin/payments/stock-exceptions",
+            get(payments::controller::admin_stock_exceptions),
+        )
+        .route(
+            "/api/admin/payments/stock-exceptions/{exception_id}/resolve",
+            post(payments::controller::admin_resolve_stock_exception),
+        )
+        .route(
             "/api/admin/payments",
             get(payments::controller::admin_payments)
                 .post(payments::controller::admin_create_payment),

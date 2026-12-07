@@ -17,7 +17,7 @@ use tower::ServiceExt;
 
 fn app_in_mode(pool: PgPool, mode: PaymentActivationMode) -> Router {
     routes::build_router(
-        AppState::with_payment_activation_mode(pool, mode),
+        AppState::with_payment_activation_mode(pool, mode).with_public_storefront_enabled(true),
         HeaderValue::from_static("http://localhost:5173"),
     )
 }

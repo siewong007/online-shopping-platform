@@ -8,17 +8,53 @@ use crate::{
 
 use super::{
     activation::PaymentInitiationApproval,
-    dto::{CreatePaymentInput, RefundPaymentInput, UpdatePaymentInput},
+    dto::{
+        CreatePaymentInput, RefundPaymentInput, ResolvePaymentStockExceptionInput,
+        UpdatePaymentInput,
+    },
     gateway::{
         self, GatewayReconciliationResult, GatewayRefundInput, GatewayRefundResult,
         PaymentCheckout, PaymentGateway,
     },
-    model::Payment,
+    model::{Payment, PaymentStockExceptionRecord},
     repository,
 };
 
 pub async fn fetch_payments(pool: &PgPool) -> Result<Vec<Payment>> {
     repository::fetch_payments(pool).await
+}
+
+pub async fn list_payment_stock_exceptions(
+    pool: &PgPool,
+    status_filter: Option<&str>,
+) -> Result<Vec<PaymentStockExceptionRecord>> {
+    repository::list_payment_stock_exceptions(pool, status_filter).await
+}
+
+pub async fn resolve_payment_stock_exception(
+    pool: &PgPool,
+    identity: &AdminIdentity,
+    exception_id: i64,
+    input: &ResolvePaymentStockExceptionInput,
+) -> Result<PaymentStockExceptionRecord> {
+    let record = repository::resolve_payment_stock_exception(
+        pool,
+        exception_id,
+        &input.action,
+        &input.note,
+        &identity.username,
+    )
+    .await?;
+    audit::service::record_event(
+        pool,
+        &identity.username,
+        "resolve",
+        "payment_stock_exception",
+        &record.id.to_string(),
+        &format!("order #{} ({})", record.order_id, record.resolution_action),
+    )
+    .await;
+    Ok(record)
 }
 
 pub async fn reconcile_gateway_payment(

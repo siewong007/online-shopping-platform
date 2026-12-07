@@ -2,8 +2,11 @@ use anyhow::Result;
 use sqlx::PgPool;
 
 use super::{
-    dto::{CheckoutQuote, CheckoutQuoteInput, CreateOrderInput, UpdateOrderFulfillmentInput},
-    model::Order,
+    dto::{
+        CheckoutQuote, CheckoutQuoteInput, CreateOrderInput, CreateOrderReturnInput,
+        InspectOrderReturnInput, UpdateOrderFulfillmentInput,
+    },
+    model::{Order, OrderReturnRecord},
 };
 
 pub async fn quote(pool: &PgPool, input: &CheckoutQuoteInput) -> Result<CheckoutQuote> {
@@ -63,4 +66,30 @@ pub async fn update_order_fulfillment(
     changed_by: &str,
 ) -> Result<Order> {
     crate::db::update_order_fulfillment(pool, order_id, input, changed_by).await
+}
+
+pub async fn list_order_returns(
+    pool: &PgPool,
+    order_id: Option<i32>,
+    status_filter: Option<&str>,
+) -> Result<Vec<OrderReturnRecord>> {
+    crate::db::list_order_returns(pool, order_id, status_filter).await
+}
+
+pub async fn create_order_return(
+    pool: &PgPool,
+    order_id: i32,
+    input: &CreateOrderReturnInput,
+    created_by: &str,
+) -> Result<(OrderReturnRecord, bool)> {
+    crate::db::create_order_return(pool, order_id, input, created_by).await
+}
+
+pub async fn inspect_order_return(
+    pool: &PgPool,
+    return_id: i32,
+    input: &InspectOrderReturnInput,
+    inspected_by: &str,
+) -> Result<OrderReturnRecord> {
+    crate::db::inspect_order_return(pool, return_id, input, inspected_by).await
 }

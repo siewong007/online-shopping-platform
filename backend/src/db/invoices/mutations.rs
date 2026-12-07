@@ -19,9 +19,10 @@ pub async fn create_invoice_from_order(
 ) -> Result<Invoice> {
     let mut tx = pool.begin().await?;
 
-    let order_guard = sqlx::query_as::<_, (String, Option<String>, Option<i32>)>(
+    let order_guard = sqlx::query_as::<_, (String, Option<String>, Option<i32>, bool)>(
         r#"
-        SELECT orders.fulfillment_status, meta.status, meta.tax_rate_bps
+        SELECT orders.fulfillment_status, meta.status, meta.tax_rate_bps,
+               orders.stock_released_at IS NOT NULL
         FROM orders
         LEFT JOIN order_sales_meta meta ON meta.order_id = orders.id
         WHERE orders.id = $1
@@ -32,7 +33,8 @@ pub async fn create_invoice_from_order(
     .fetch_optional(&mut *tx)
     .await?;
 
-    let Some((fulfillment_status, sales_status, meta_tax_rate_bps)) = order_guard else {
+    let Some((fulfillment_status, sales_status, meta_tax_rate_bps, stock_released)) = order_guard
+    else {
         bail!("Order {order_id} does not exist.");
     };
 
@@ -44,6 +46,12 @@ pub async fn create_invoice_from_order(
         Some(status) if status.eq_ignore_ascii_case("cancelled") || status.eq_ignore_ascii_case("canceled")
     ) {
         bail!("Cannot create an invoice for a canceled order.");
+    }
+
+    if stock_released {
+        bail!(
+            "Stock for this order has been released and must be re-reserved before creating an invoice."
+        );
     }
 
     let already_invoiced = sqlx::query_scalar::<_, i32>(

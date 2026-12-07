@@ -56,12 +56,19 @@ export type { AuditEvent } from "./modules/audit/types";
 export type {
   CreateOrderInput,
   CreateOrderItemInput,
+  CreateOrderReturnInput,
+  CreateOrderReturnItemInput,
   FulfillmentMethod,
   FulfillmentStatus,
+  InspectOrderReturnInput,
+  InspectOrderReturnItemInput,
   Order,
   OrderControlProduct,
   OrderFulfillmentHistory,
   OrderItem,
+  OrderReturn,
+  OrderReturnItem,
+  OrderReturnStatus,
   PaymentCheckout,
   ShippingAddressInput,
   ShippingOption,
@@ -74,7 +81,9 @@ export type {
   GatewayRefundResult,
   Payment,
   PaymentStatus,
+  PaymentStockException,
   RefundPaymentInput,
+  ResolvePaymentStockExceptionInput,
   UpdatePaymentInput
 } from "./modules/payments/types";
 

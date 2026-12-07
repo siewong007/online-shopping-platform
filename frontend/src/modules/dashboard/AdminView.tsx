@@ -35,19 +35,24 @@ import type {
   CreateCustomerPortalProfileInput,
   CreateInvoiceFromOrderInput,
   CreateOrderInput,
+  CreateOrderReturnInput,
   CreatePaymentInput,
   CreateProductInput,
   CreateRoleInput,
   CustomerPortalProfile,
   GatewayReconciliationResult,
   GatewayRefundResult,
+  InspectOrderReturnInput,
   Invoice,
   Order,
+  OrderReturn,
   Payment,
+  PaymentStockException,
   PermissionsPayload,
   Product,
   RecordInvoicePaymentInput,
   RefundPaymentInput,
+  ResolvePaymentStockExceptionInput,
   Role,
   RolePagePermission,
   SalesRecord,
@@ -153,6 +158,7 @@ type AdminViewProps = {
     orderId: number,
     input: CreateInvoiceFromOrderInput
   ) => Promise<Invoice>;
+  onCreateOrderReturn?: (orderId: number, input: CreateOrderReturnInput) => Promise<OrderReturn>;
   onCreatePayment: (input: CreatePaymentInput) => Promise<Payment>;
   onCreateProduct: (input: CreateProductInput) => Promise<Product>;
   onCreatePromotion: (input: CreatePromotionInput) => Promise<Promotion>;
@@ -167,6 +173,7 @@ type AdminViewProps = {
   onDeleteRole: (roleId: number) => Promise<void>;
   onDeleteVoucher: (voucherId: number) => Promise<void>;
   onExportAutoCountInvoices: (input: AutoCountExportInput) => Promise<void>;
+  onInspectOrderReturn?: (returnId: number, input: InspectOrderReturnInput) => Promise<OrderReturn>;
   onLogout: () => void;
   onLoadMoreCustomerProfiles: () => void;
   onLoadMoreInvoices: () => void;
@@ -178,6 +185,10 @@ type AdminViewProps = {
   onRefreshCatalog: () => Promise<void>;
   onRefreshData: () => Promise<void>;
   onRefundPayment: (paymentId: number, input: RefundPaymentInput) => Promise<GatewayRefundResult>;
+  onResolveStockException?: (
+    exceptionId: number,
+    input: ResolvePaymentStockExceptionInput
+  ) => Promise<PaymentStockException>;
   onResetAdminUserMfa?: (userId: number) => Promise<void>;
   onResetAdminUserPassword: (userId: number, input: AdminResetPasswordInput) => Promise<void>;
   onSetAdminUserActive: (userId: number, input: SetAdminUserActiveInput) => Promise<AdminUser>;
@@ -206,10 +217,12 @@ type AdminViewProps = {
   onVoidInvoice: (invoiceId: number) => Promise<Invoice>;
   operationalInvoices: Invoice[];
   operationalOrders: Order[];
+  orderReturns?: OrderReturn[];
   orders: Order[];
   ordersSearchQuery?: string;
   onOrdersSearchQueryChange?: (q: string) => void;
   payments: Payment[];
+  stockExceptions?: PaymentStockException[];
   invoices: Invoice[];
   invoicesSearchQuery?: string;
   onInvoicesSearchQueryChange?: (q: string) => void;
@@ -257,6 +270,7 @@ export function AdminView({
   onCreateCategory,
   onCreateCustomerPortalProfile,
   onCreateInvoiceFromOrder,
+  onCreateOrderReturn,
   onCreatePayment,
   onCreateProduct,
   onCreatePromotion,
@@ -271,6 +285,7 @@ export function AdminView({
   onDeleteRole,
   onDeleteVoucher,
   onExportAutoCountInvoices,
+  onInspectOrderReturn,
   onLogout,
   onLoadMoreCustomerProfiles,
   onLoadMoreInvoices,
@@ -282,6 +297,7 @@ export function AdminView({
   onRefreshCatalog,
   onRefreshData,
   onRefundPayment,
+  onResolveStockException,
   onResetAdminUserMfa,
   onResetAdminUserPassword,
   onSetAdminUserActive,
@@ -304,10 +320,12 @@ export function AdminView({
   onVoidInvoice,
   operationalInvoices,
   operationalOrders,
+  orderReturns = [],
   orders,
   ordersSearchQuery,
   onOrdersSearchQueryChange,
   payments,
+  stockExceptions = [],
   invoices,
   invoicesSearchQuery,
   onInvoicesSearchQueryChange,
@@ -707,8 +725,10 @@ export function AdminView({
               }
               onRefresh={() => void handleRefreshData()}
               onUpdateOrderFulfillment={onUpdateOrderFulfillment}
+              orderReturns={orderReturns}
               orders={operationalOrders}
               payments={payments}
+              stockExceptions={stockExceptions}
             />
           ) : null}
 
@@ -738,6 +758,7 @@ export function AdminView({
             <OrderControlPanel
               canCreate={canCreateOrders}
               canDelete={canDeleteOrders}
+              canInspectReturns={canUpdateFulfillment || canUpdateInventory}
               canSwitchToOrdersOrFulfillment={canReadOrders}
               canSwitchToSales={canReadSales}
               canUpdate={canUpdateFulfillment}
@@ -747,12 +768,15 @@ export function AdminView({
               isLoadingMore={isLoadingMoreOrders}
               onClearSelectedOrderIdsFilter={() => setSelectedOrderIdsFilter(null)}
               onCreateOrder={onCreateAdminOrder}
+              onCreateOrderReturn={onCreateOrderReturn}
               onDeleteOrder={onDeleteAdminOrder}
+              onInspectOrderReturn={onInspectOrderReturn}
               onLoadMore={onLoadMoreOrders}
               onSearchQueryChange={onOrdersSearchQueryChange}
               onSwitchTab={onChangeTab}
               onUpdateOrder={onUpdateAdminOrder}
               onUpdateFulfillment={onUpdateOrderFulfillment}
+              orderReturns={orderReturns}
               orders={orders}
               products={products}
               searchQuery={ordersSearchQuery}
@@ -828,6 +852,7 @@ export function AdminView({
             <OrderControlPanel
               canCreate={canCreateOrders}
               canDelete={canDeleteOrders}
+              canInspectReturns={canUpdateFulfillment || canUpdateInventory}
               canSwitchToOrdersOrFulfillment={canReadFulfillment}
               canSwitchToSales={canReadSales}
               canUpdate={canUpdateOrders}
@@ -837,12 +862,15 @@ export function AdminView({
               isLoadingMore={isLoadingMoreOrders}
               onClearSelectedOrderIdsFilter={() => setSelectedOrderIdsFilter(null)}
               onCreateOrder={onCreateAdminOrder}
+              onCreateOrderReturn={onCreateOrderReturn}
               onDeleteOrder={onDeleteAdminOrder}
+              onInspectOrderReturn={onInspectOrderReturn}
               onLoadMore={onLoadMoreOrders}
               onSearchQueryChange={onOrdersSearchQueryChange}
               onSwitchTab={onChangeTab}
               onUpdateOrder={onUpdateAdminOrder}
               onUpdateFulfillment={onUpdateOrderFulfillment}
+              orderReturns={orderReturns}
               orders={orders}
               products={products}
               searchQuery={ordersSearchQuery}
@@ -859,9 +887,11 @@ export function AdminView({
               onDeletePayment={onDeletePayment}
               onReconcilePayment={onReconcilePayment}
               onRefundPayment={onRefundPayment}
+              onResolveStockException={onResolveStockException}
               onUpdatePayment={onUpdatePayment}
               orders={operationalOrders}
               payments={payments}
+              stockExceptions={stockExceptions}
             />
           ) : null}
 

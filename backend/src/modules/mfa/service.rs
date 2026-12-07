@@ -930,11 +930,16 @@ pub async fn complete_login(
 
     let login_throttle_key =
         crate::modules::auth::service::admin_login_throttle_key(&admin_user_for_throttle.username);
+    let mfa_global_throttle_key = format!("mfaverify:{}", admin_user_for_throttle.username);
     let (failures_for_user, failures_from_ip) =
         db::count_recent_admin_login_failures(pool, &login_throttle_key, source_ip)
             .await
             .map_err(map_auth_lookup_error)?;
-    if failures_for_user >= 5 || failures_from_ip >= 20 {
+    let (global_mfa_failures, _) =
+        db::count_recent_admin_login_failures(pool, &mfa_global_throttle_key, "any")
+            .await
+            .map_err(map_auth_lookup_error)?;
+    if failures_for_user >= 5 || failures_from_ip >= 20 || global_mfa_failures >= 15 {
         return Err((
             axum::http::StatusCode::TOO_MANY_REQUESTS,
             "Too many failed sign-in attempts. Try again later.".to_string(),
@@ -994,6 +999,7 @@ pub async fn complete_login(
 
     if verified_step.is_none() && matched_recovery_id.is_none() {
         let _ = db::record_admin_login_failure(pool, &login_throttle_key, source_ip).await;
+        let _ = db::record_admin_login_failure(pool, &mfa_global_throttle_key, "any").await;
         // One wrong code burns an attempt; five exhaust the challenge entirely.
         let exhausted = db::record_admin_mfa_challenge_attempt(pool, challenge_id)
             .await
@@ -1100,6 +1106,10 @@ pub async fn complete_login(
     }
     if let Err(error) = db::clear_admin_login_failures(pool, &login_throttle_key, source_ip).await {
         tracing::warn!("failed to clear admin login failures: {error:?}");
+    }
+    if let Err(error) = db::clear_admin_login_failures(pool, &mfa_global_throttle_key, "any").await
+    {
+        tracing::warn!("failed to clear cross-IP admin MFA failures: {error:?}");
     }
 
     let admin_user = db::fetch_admin_user_by_id(pool, admin_user_id)

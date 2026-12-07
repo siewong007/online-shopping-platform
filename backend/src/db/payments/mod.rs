@@ -1,13 +1,21 @@
 use anyhow::{Result, bail};
 
 mod crud;
+mod exceptions;
 mod gateway;
 mod refunds;
 mod sync;
 
 pub use crud::{create_payment, delete_payment, fetch_payments, update_payment};
+pub use exceptions::{list_payment_stock_exceptions, resolve_payment_stock_exception};
+pub struct GatewayRefundSync {
+    pub provider_refunded_cents: Option<i32>,
+    pub provider_reports_refunded: bool,
+}
+
 pub use gateway::{
-    apply_gateway_payment_event, apply_verified_gateway_payment_event, begin_gateway_payment,
+    apply_gateway_payment_event, apply_verified_gateway_payment_event,
+    apply_verified_gateway_payment_event_with_refund, begin_gateway_payment,
     begin_gateway_payment_with_currency, bind_gateway_payment_request,
     cleanup_unbound_gateway_payment, fetch_gateway_payment, fetch_gateway_payment_id_by_request,
 };

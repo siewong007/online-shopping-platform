@@ -1,7 +1,7 @@
 use axum::{
     Json,
     body::Bytes,
-    extract::{Form, Path, State},
+    extract::{Form, Path, Query, State},
     http::{HeaderMap, StatusCode},
 };
 
@@ -15,11 +15,11 @@ use super::{
     activation,
     dto::{
         CreateActivationGrantInput, CreatePaymentInput, IssuedActivationGrant, RefundPaymentInput,
-        UpdatePaymentInput,
+        ResolvePaymentStockExceptionInput, StockExceptionListQuery, UpdatePaymentInput,
     },
     gateway::{self, GatewayReconciliationResult, GatewayRefundResult, PaymentCheckout},
     hitpay::HitPayConfig,
-    model::Payment,
+    model::{Payment, PaymentStockExceptionRecord},
     senangpay::{SenangPayCallback, SenangPayConfig},
     service,
 };
@@ -316,4 +316,45 @@ pub async fn admin_refund_payment(
     .await
     .map(Json)
     .map_err(error::map_admin_error)
+}
+
+pub async fn admin_stock_exceptions(
+    State(state): State<AppState>,
+    identity: AdminIdentity,
+    Query(query): Query<StockExceptionListQuery>,
+) -> Result<Json<Vec<PaymentStockExceptionRecord>>, error::HttpError> {
+    permissions::service::ensure_permission(
+        &state.pool,
+        &identity,
+        permissions::model::ADMIN_PAYMENTS_PAGE,
+        permissions::model::PermissionAction::Read,
+        "payment",
+    )
+    .await?;
+
+    service::list_payment_stock_exceptions(&state.pool, query.status.as_deref())
+        .await
+        .map(Json)
+        .map_err(|error| error::map_admin_query_error("admin stock exceptions query failed", error))
+}
+
+pub async fn admin_resolve_stock_exception(
+    State(state): State<AppState>,
+    Path(exception_id): Path<i64>,
+    identity: AdminIdentity,
+    Json(input): Json<ResolvePaymentStockExceptionInput>,
+) -> Result<Json<PaymentStockExceptionRecord>, error::HttpError> {
+    permissions::service::ensure_permission(
+        &state.pool,
+        &identity,
+        permissions::model::ADMIN_PAYMENTS_PAGE,
+        permissions::model::PermissionAction::Update,
+        "payment",
+    )
+    .await?;
+
+    service::resolve_payment_stock_exception(&state.pool, &identity, exception_id, &input)
+        .await
+        .map(Json)
+        .map_err(error::map_admin_error)
 }

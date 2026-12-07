@@ -17,9 +17,10 @@ use crate::{
 use super::{
     dto::{
         AdminListQuery, CheckoutQuote, CheckoutQuoteInput, CreateOrderInput,
+        CreateOrderReturnInput, InspectOrderReturnInput, OrderReturnListQuery,
         UpdateOrderFulfillmentInput,
     },
-    model::Order,
+    model::{Order, OrderReturnRecord},
     service,
 };
 
@@ -159,6 +160,109 @@ pub async fn admin_update_order_fulfillment(
     .await?;
 
     service::update_order_fulfillment(&state.pool, order_id, &input, &identity.username)
+        .await
+        .map(Json)
+        .map_err(error::map_admin_error)
+}
+
+pub async fn admin_list_returns(
+    State(state): State<AppState>,
+    identity: AdminIdentity,
+    Query(query): Query<OrderReturnListQuery>,
+) -> Result<Json<Vec<OrderReturnRecord>>, error::HttpError> {
+    permissions::service::ensure_any_permission(
+        &state.pool,
+        &identity,
+        &[
+            (
+                permissions::model::ADMIN_ORDERS_PAGE,
+                permissions::model::PermissionAction::Read,
+            ),
+            (
+                permissions::model::ADMIN_FULFILLMENT_PAGE,
+                permissions::model::PermissionAction::Read,
+            ),
+            (
+                permissions::model::ADMIN_INVENTORY_PAGE,
+                permissions::model::PermissionAction::Read,
+            ),
+        ],
+        "return",
+    )
+    .await?;
+
+    service::list_order_returns(&state.pool, query.order_id, query.status.as_deref())
+        .await
+        .map(Json)
+        .map_err(|error| error::map_admin_query_error("admin returns query failed", error))
+}
+
+pub async fn admin_create_order_return(
+    State(state): State<AppState>,
+    Path(order_id): Path<i32>,
+    identity: AdminIdentity,
+    Json(input): Json<CreateOrderReturnInput>,
+) -> Result<(StatusCode, Json<OrderReturnRecord>), error::HttpError> {
+    permissions::service::ensure_any_permission(
+        &state.pool,
+        &identity,
+        &[
+            (
+                permissions::model::ADMIN_ORDERS_PAGE,
+                permissions::model::PermissionAction::Update,
+            ),
+            (
+                permissions::model::ADMIN_FULFILLMENT_PAGE,
+                permissions::model::PermissionAction::Update,
+            ),
+        ],
+        "return",
+    )
+    .await?;
+
+    service::create_order_return(&state.pool, &identity, order_id, &input)
+        .await
+        .map(|(record, created)| {
+            (
+                if created {
+                    StatusCode::CREATED
+                } else {
+                    StatusCode::OK
+                },
+                Json(record),
+            )
+        })
+        .map_err(error::map_admin_error)
+}
+
+pub async fn admin_inspect_order_return(
+    State(state): State<AppState>,
+    Path(return_id): Path<i32>,
+    identity: AdminIdentity,
+    Json(input): Json<InspectOrderReturnInput>,
+) -> Result<Json<OrderReturnRecord>, error::HttpError> {
+    permissions::service::ensure_any_permission(
+        &state.pool,
+        &identity,
+        &[
+            (
+                permissions::model::ADMIN_ORDERS_PAGE,
+                permissions::model::PermissionAction::Update,
+            ),
+            (
+                permissions::model::ADMIN_FULFILLMENT_PAGE,
+                permissions::model::PermissionAction::Update,
+            ),
+            (
+                permissions::model::ADMIN_INVENTORY_PAGE,
+                permissions::model::PermissionAction::Update,
+            ),
+        ],
+        "return",
+    )
+    .await?;
+
+    service::inspect_order_return(&state.pool, &identity, return_id, &input)
         .await
         .map(Json)
         .map_err(error::map_admin_error)

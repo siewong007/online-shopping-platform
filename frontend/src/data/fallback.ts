@@ -9,7 +9,9 @@ import type {
   MembershipBenefitsPayload,
   MembershipPayload,
   Order,
+  OrderReturn,
   Payment,
+  PaymentStockException,
   PermissionsPayload,
   SalesRecord,
   SalesSummaryPayload,
@@ -930,6 +932,9 @@ export const fallbackPermissions: PermissionsPayload = {
     }))
   ]
 };
+
+export const fallbackStockExceptions: PaymentStockException[] = [];
+export const fallbackOrderReturns: OrderReturn[] = [];
 
 export const fallbackAdminUsers: AdminUser[] = [
   {

@@ -1,1 +1,1 @@
-pub use crate::models::Order;
+pub use crate::models::{Order, OrderReturnRecord};

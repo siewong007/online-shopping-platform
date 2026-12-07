@@ -6,6 +6,7 @@ import { ManagementTable } from "@/shared/components/ManagementTable";
 import { RecordForm, type RecordFormField, RecordModal } from "@/shared/components/RecordModal";
 import { currencyFromCents, formatOrderDate } from "@/shared/formatters";
 import { useNotifications } from "@/shared/notifications";
+import { selectUninvoicedOrders } from "../invoiceHelpers";
 import type { Order } from "@/modules/orders/types";
 import type { SystemSetting } from "@/modules/settings/types";
 import type {
@@ -156,12 +157,10 @@ export function InvoicesPanel({
   settings
 }: InvoicesPanelProps) {
   const { notify, notifyError } = useNotifications();
-  const uninvoicedOrders = useMemo(() => {
-    const invoicedOrderIds = new Set((allInvoices ?? invoices).map((invoice) => invoice.order_id));
-    return orders.filter(
-      (order) => !invoicedOrderIds.has(order.id) && order.fulfillment_status !== "canceled"
-    );
-  }, [allInvoices, invoices, orders]);
+  const uninvoicedOrders = useMemo(
+    () => selectUninvoicedOrders(orders, allInvoices ?? invoices),
+    [allInvoices, invoices, orders]
+  );
 
   const [newInvoiceOrderId, setNewInvoiceOrderId] = useState(
     uninvoicedOrders[0] ? String(uninvoicedOrders[0].id) : ""

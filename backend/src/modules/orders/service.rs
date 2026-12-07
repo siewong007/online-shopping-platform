@@ -7,8 +7,11 @@ use crate::{
 };
 
 use super::{
-    dto::{CheckoutQuote, CheckoutQuoteInput, CreateOrderInput, UpdateOrderFulfillmentInput},
-    model::Order,
+    dto::{
+        CheckoutQuote, CheckoutQuoteInput, CreateOrderInput, CreateOrderReturnInput,
+        InspectOrderReturnInput, UpdateOrderFulfillmentInput,
+    },
+    model::{Order, OrderReturnRecord},
     repository,
 };
 
@@ -142,4 +145,59 @@ pub async fn update_order_fulfillment(
     )
     .await;
     Ok(order)
+}
+
+pub async fn list_order_returns(
+    pool: &PgPool,
+    order_id: Option<i32>,
+    status_filter: Option<&str>,
+) -> Result<Vec<OrderReturnRecord>> {
+    repository::list_order_returns(pool, order_id, status_filter).await
+}
+
+pub async fn create_order_return(
+    pool: &PgPool,
+    identity: &AdminIdentity,
+    order_id: i32,
+    input: &CreateOrderReturnInput,
+) -> Result<(OrderReturnRecord, bool)> {
+    let (record, created) =
+        repository::create_order_return(pool, order_id, input, &identity.username).await?;
+    if created {
+        audit::service::record_event(
+            pool,
+            &identity.username,
+            "create",
+            "order_return",
+            &record.id.to_string(),
+            &format!("order #{}", record.order_id),
+        )
+        .await;
+    }
+    Ok((record, created))
+}
+
+pub async fn inspect_order_return(
+    pool: &PgPool,
+    identity: &AdminIdentity,
+    return_id: i32,
+    input: &InspectOrderReturnInput,
+) -> Result<OrderReturnRecord> {
+    let record =
+        repository::inspect_order_return(pool, return_id, input, &identity.username).await?;
+    let total_accepted: i64 = record
+        .items
+        .iter()
+        .map(|item| i64::from(item.accepted_quantity))
+        .sum();
+    audit::service::record_event(
+        pool,
+        &identity.username,
+        "inspect",
+        "order_return",
+        &record.id.to_string(),
+        &format!("order #{} restocked {}", record.order_id, total_accepted),
+    )
+    .await;
+    Ok(record)
 }

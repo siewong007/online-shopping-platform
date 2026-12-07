@@ -104,22 +104,40 @@ pub async fn fetch_live_dashboard_metrics(pool: &PgPool) -> Result<LiveDashboard
         ),
         revenue_summary AS (
             SELECT
-                COALESCE(SUM(GREATEST(
-                    COALESCE(meta.total_cents, orders.subtotal_cents) - COALESCE(refunds.refunded_cents, 0),
-                    0
+                COALESCE(SUM(LEAST(
+                    COALESCE(meta.total_cents, orders.subtotal_cents)::bigint,
+                    GREATEST(
+                        COALESCE(meta.total_cents, orders.subtotal_cents)::bigint - COALESCE(pay.refunded_cents, 0),
+                        COALESCE(pay.net_captured_cents, 0) + COALESCE(inv_pay.manual_paid_cents, 0),
+                        0
+                    )
                 )) FILTER (WHERE orders.created_at >= bounds.today_start AND orders.created_at < bounds.tomorrow_start), 0)::bigint AS revenue_today_cents,
-                COALESCE(SUM(GREATEST(
-                    COALESCE(meta.total_cents, orders.subtotal_cents) - COALESCE(refunds.refunded_cents, 0),
-                    0
+                COALESCE(SUM(LEAST(
+                    COALESCE(meta.total_cents, orders.subtotal_cents)::bigint,
+                    GREATEST(
+                        COALESCE(meta.total_cents, orders.subtotal_cents)::bigint - COALESCE(pay.refunded_cents, 0),
+                        COALESCE(pay.net_captured_cents, 0) + COALESCE(inv_pay.manual_paid_cents, 0),
+                        0
+                    )
                 )) FILTER (WHERE orders.created_at >= bounds.yesterday_start AND orders.created_at < bounds.today_start), 0)::bigint AS revenue_yesterday_cents
             FROM orders
             CROSS JOIN bounds
             LEFT JOIN order_sales_meta meta ON meta.order_id = orders.id
             LEFT JOIN LATERAL (
-                SELECT COALESCE(SUM(p.amount_refunded_cents), 0) AS refunded_cents
+                SELECT
+                    COALESCE(SUM(p.amount_refunded_cents), 0)::bigint AS refunded_cents,
+                    COALESCE(SUM(GREATEST(p.amount_cents - p.amount_refunded_cents, 0)) FILTER (WHERE p.status = 'Captured'), 0)::bigint AS net_captured_cents
                 FROM payments p
                 WHERE p.order_id = orders.id AND p.status IN ('Captured', 'Refunded')
-            ) refunds ON TRUE
+            ) pay ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT COALESCE(SUM(ip.amount_cents), 0)::bigint AS manual_paid_cents
+                FROM invoice_payments ip
+                JOIN invoices inv ON inv.id = ip.invoice_id
+                WHERE inv.order_id = orders.id
+                  AND inv.voided_at IS NULL
+                  AND ip.payment_id IS NULL
+            ) inv_pay ON TRUE
             WHERE orders.created_at >= bounds.yesterday_start
               AND orders.created_at < bounds.tomorrow_start
               AND COALESCE(meta.status, 'confirmed') <> 'cancelled'

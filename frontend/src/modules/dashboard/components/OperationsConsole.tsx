@@ -6,8 +6,13 @@ import { escapeCsvCell } from "@/shared/csv";
 import { currencyFromCents, formatOrderDate, formatRelativeTime } from "@/shared/formatters";
 import { useNotifications } from "@/shared/notifications";
 import type { ActivityItem, AdminDashboardPayload } from "../types";
-import type { FulfillmentStatus, Order, UpdateOrderFulfillmentInput } from "@/modules/orders/types";
-import type { Payment } from "@/modules/payments/types";
+import type {
+  FulfillmentStatus,
+  Order,
+  OrderReturn,
+  UpdateOrderFulfillmentInput
+} from "@/modules/orders/types";
+import type { Payment, PaymentStockException } from "@/modules/payments/types";
 import { buildOperationsQueueItem, type Priority } from "./operationsQueue";
 
 type SavedView =
@@ -39,7 +44,9 @@ type OperationsConsoleProps = {
     input: UpdateOrderFulfillmentInput
   ) => Promise<Order>;
   orders: Order[];
+  orderReturns?: OrderReturn[];
   payments: Payment[];
+  stockExceptions?: PaymentStockException[];
 };
 
 const NEXT_FULFILLMENT_STAGE: Record<
@@ -192,8 +199,10 @@ export function OperationsConsole({
   onOpenSelectedOrders,
   onRefresh,
   onUpdateOrderFulfillment,
+  orderReturns = [],
   orders,
-  payments
+  payments,
+  stockExceptions = []
 }: OperationsConsoleProps) {
   const { notify, notifyError } = useNotifications();
   const [savedView, setSavedView] = useState<SavedView>("requires-action");
@@ -632,6 +641,55 @@ export function OperationsConsole({
           ) : null}
         </aside>
       ) : null}
+
+      {(() => {
+        const openStockExceptionCount = stockExceptions.filter((item) => !item.resolved_at).length;
+        const pendingReturnCount = orderReturns.filter(
+          (item) => item.status === "requested"
+        ).length;
+        if (openStockExceptionCount === 0 && pendingReturnCount === 0) return null;
+        return (
+          <aside
+            className="console-ops-alerts"
+            aria-label="Open stock exceptions and return inspections"
+          >
+            {openStockExceptionCount > 0 ? (
+              <div className="console-ops-alert-card">
+                <div>
+                  <span className="console-alert-kicker">Late-payment stock exceptions</span>
+                  <strong>
+                    {openStockExceptionCount} open{" "}
+                    {openStockExceptionCount === 1 ? "exception" : "exceptions"} waiting for review
+                  </strong>
+                  <p>Re-reserve warehouse stock or acknowledge after issuing a refund.</p>
+                </div>
+                {canReadPayments && onOpenPayments ? (
+                  <button className="solid-button" onClick={onOpenPayments} type="button">
+                    Review stock exceptions
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+            {pendingReturnCount > 0 ? (
+              <div className="console-ops-alert-card">
+                <div>
+                  <span className="console-alert-kicker">Return inspection queue</span>
+                  <strong>
+                    {pendingReturnCount} {pendingReturnCount === 1 ? "return" : "returns"} awaiting
+                    condition inspection
+                  </strong>
+                  <p>Record accepted and rejected quantities to restock sellable units safely.</p>
+                </div>
+                {canReadOrders && onOpenOrders ? (
+                  <button className="outline-button" onClick={onOpenOrders} type="button">
+                    Inspect returns
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+          </aside>
+        );
+      })()}
 
       <section className="console-workspace" aria-labelledby="queue-title">
         <div className="console-section-heading">

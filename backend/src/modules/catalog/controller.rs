@@ -232,7 +232,7 @@ pub async fn import_catalogue(
     )
     .await?;
 
-    service::import_catalogue(&state.pool, &identity, &body)
+    service::import_catalogue(&state.pool, &identity, body)
         .await
         .map(Json)
         .map_err(error::map_admin_error)
@@ -255,7 +255,7 @@ pub async fn import_product_image_manifest(
     )
     .await?;
 
-    service::import_product_image_manifest(&state.pool, &identity, &body, query.dry_run)
+    service::import_product_image_manifest(&state.pool, &identity, body, query.dry_run)
         .await
         .map(Json)
         .map_err(error::map_admin_error)

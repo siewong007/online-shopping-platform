@@ -38,18 +38,20 @@ struct AutoCountExportLineRow {
 }
 
 fn debtor_code(invoice: &AutoCountExportInvoiceRow) -> String {
-    let code = invoice
-        .billing_email
+    let normalized_email = invoice.billing_email.trim().to_ascii_lowercase();
+    let prefix = normalized_email
         .chars()
         .filter(|character| character.is_ascii_alphanumeric())
-        .take(24)
+        .take(17)
         .collect::<String>()
         .to_ascii_uppercase();
 
-    if code.is_empty() {
+    if prefix.is_empty() {
         format!("CUST{}", invoice.order_id)
     } else {
-        code
+        let digest = crate::security::sha256_hex(normalized_email.as_bytes());
+        let suffix = digest[..6].to_ascii_uppercase();
+        format!("{prefix}-{suffix}")
     }
 }
 

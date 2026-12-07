@@ -7,6 +7,7 @@ mod create;
 mod loyalty;
 mod mutations;
 mod queries;
+mod returns;
 
 pub use create::{
     create_order, create_order_with_channel, create_order_with_options, quote_checkout,
@@ -15,9 +16,12 @@ pub(crate) use loyalty::{award_order_loyalty_if_needed, reverse_order_loyalty_on
 pub use mutations::{
     delete_order, release_abandoned_order_stock, update_order, update_order_fulfillment,
 };
-pub(crate) use mutations::{delete_order_for_gateway_cleanup, release_order_offers_and_stock};
+pub(crate) use mutations::{
+    delete_order_for_gateway_cleanup, release_order_offers_and_stock, release_order_offers_only,
+};
 pub(crate) use queries::fetch_order_by_id_conn;
 pub use queries::{fetch_order_by_id, fetch_orders};
+pub use returns::{create_order_return, inspect_order_return, list_order_returns};
 
 const FULFILLMENT_METHODS: &[&str] = &["pickup", "delivery"];
 pub(super) const FULFILLMENT_STATUSES: &[&str] = &[

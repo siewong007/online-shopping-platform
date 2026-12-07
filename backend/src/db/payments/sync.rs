@@ -77,16 +77,21 @@ pub(super) async fn sync_order_payment_status_with_options(
 
     let total_collected = net_captured_sum + manual_invoice_paid;
 
-    let next_payment_status =
-        if total_collected >= i64::from(order_total_cents) && order_total_cents > 0 {
-            "paid"
-        } else if total_collected == 0 && any_refunded {
+    let next_payment_status = if order_total_cents == 0 {
+        if total_collected == 0 && any_refunded {
             "refunded"
-        } else if total_collected > 0 {
-            "partial"
         } else {
-            "unpaid"
-        };
+            "paid"
+        }
+    } else if total_collected >= i64::from(order_total_cents) {
+        "paid"
+    } else if total_collected == 0 && any_refunded {
+        "refunded"
+    } else if total_collected > 0 {
+        "partial"
+    } else {
+        "unpaid"
+    };
 
     if next_payment_status != current_payment_status {
         sqlx::query(
@@ -397,7 +402,7 @@ pub(super) async fn resolve_late_paid_stock(
     Ok(notes.join(" "))
 }
 
-async fn reacquire_released_offers(
+pub(super) async fn reacquire_released_offers(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     order_id: i32,
 ) -> Result<bool> {

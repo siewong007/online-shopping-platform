@@ -1,6 +1,6 @@
 use anyhow::{Result, anyhow, bail};
 use sqlx::PgPool;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::db::settings::fetch_setting_int;
 use crate::models::{CatalogueImportReport, CatalogueImportRow};
@@ -343,38 +343,40 @@ pub fn parse_catalogue_csv(body: &str) -> Result<(Vec<CatalogueImportRow>, Vec<S
 
 /// Upserts every row against (source_item_code, source_uom) so re-running the import
 /// refreshes prices and stock instead of duplicating the catalogue.
-pub async fn import_catalogue(pool: &PgPool, body: &str) -> Result<CatalogueImportReport> {
+pub async fn import_catalogue(
+    pool: &PgPool,
+    body: impl Into<String>,
+) -> Result<CatalogueImportReport> {
     const MAX_IMPORT_ROWS: usize = 25_000;
-    let owned_body = body.to_string();
-    let (mut rows, mut problems) =
+    let owned_body = body.into();
+    let (rows, mut problems) =
         tokio::task::spawn_blocking(move || parse_catalogue_csv(&owned_body))
             .await
             .map_err(|error| anyhow!("Catalogue CSV parsing task failed: {error}"))??;
     if rows.is_empty() {
         bail!("No usable rows found in the file.");
     }
-    if rows.len() > MAX_IMPORT_ROWS {
+    let rows_read = rows.len();
+    if rows_read > MAX_IMPORT_ROWS {
         bail!("Catalogue import exceeds the {MAX_IMPORT_ROWS}-row limit per upload.");
     }
-    rows.sort_by(|a, b| {
-        a.item_code
-            .cmp(&b.item_code)
-            .then_with(|| a.uom.cmp(&b.uom))
-    });
+
+    let mut usable_rows: Vec<(usize, CatalogueImportRow, String)> = Vec::new();
+    let mut categories: BTreeMap<String, String> = BTreeMap::new();
+    for (seq, row) in rows.into_iter().enumerate() {
+        let (slug, category_name) = resolve_category_slug_and_name(&row.category);
+        if slug.is_empty() {
+            problems.push(format!("{}: category could not be resolved", row.item_code));
+            continue;
+        }
+        categories.entry(slug.clone()).or_insert(category_name);
+        usable_rows.push((seq, row, slug));
+    }
 
     let low_stock_threshold =
         fetch_setting_int(pool, "inventory.import_low_stock_threshold", 3).await?;
 
     let mut tx = pool.begin().await?;
-
-    // Categories first: products reference them by slug.
-    let mut categories: BTreeMap<String, String> = BTreeMap::new();
-    for row in &rows {
-        let (slug, name) = resolve_category_slug_and_name(&row.category);
-        if !slug.is_empty() {
-            categories.entry(slug).or_insert(name);
-        }
-    }
 
     let existing_max: i32 =
         sqlx::query_scalar::<_, Option<i32>>("SELECT MAX(sort_order) FROM categories")
@@ -384,9 +386,6 @@ pub async fn import_catalogue(pool: &PgPool, body: &str) -> Result<CatalogueImpo
 
     let mut categories_created = 0usize;
     for (offset, (slug, name)) in categories.iter().enumerate() {
-        if slug.is_empty() {
-            continue;
-        }
         let inserted = sqlx::query_scalar::<_, bool>(
             r#"
             INSERT INTO categories (slug, name, teaser, sort_order)
@@ -406,16 +405,141 @@ pub async fn import_catalogue(pool: &PgPool, body: &str) -> Result<CatalogueImpo
         }
     }
 
+    let mut item_codes: Vec<&str> = Vec::with_capacity(usable_rows.len());
+    let mut uoms: Vec<&str> = Vec::with_capacity(usable_rows.len());
+    for (_, row, _) in &usable_rows {
+        item_codes.push(row.item_code.as_str());
+        uoms.push(row.uom.as_str());
+    }
+
+    let matched_products = sqlx::query_as::<_, (i32, String, String)>(
+        r#"
+        SELECT DISTINCT p.id, p.source_item_code, p.source_uom
+        FROM products p
+        JOIN UNNEST($1::text[], $2::text[]) AS k(item_code, uom)
+          ON p.source_item_code = k.item_code
+         AND p.source_uom = k.uom
+        WHERE p.source_item_code <> ''
+        ORDER BY p.id ASC
+        "#,
+    )
+    .bind(&item_codes)
+    .bind(&uoms)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let mut id_by_key: HashMap<(String, String), i32> =
+        HashMap::with_capacity(matched_products.len());
+    let mut existing_ids: Vec<i32> = Vec::with_capacity(matched_products.len());
+    for (id, code, uom) in matched_products {
+        id_by_key.insert((code, uom), id);
+        existing_ids.push(id);
+    }
+
+    let mut deductions_by_product: HashMap<i32, i32> = HashMap::new();
+    if !existing_ids.is_empty() {
+        // Acquire product row locks strictly in canonical `id ASC` order so concurrent
+        // checkouts, order edits, and return restocks can never AB-BA deadlock with imports.
+        sqlx::query("SELECT id FROM products WHERE id = ANY($1) ORDER BY id ASC FOR UPDATE")
+            .bind(&existing_ids)
+            .fetch_all(&mut *tx)
+            .await?;
+
+        let deductions = sqlx::query_as::<_, (i32, i32)>(
+            r#"
+            WITH order_deductions AS (
+                SELECT oi.product_id, SUM(oi.quantity)::bigint AS ordered_qty
+                FROM order_items oi
+                JOIN orders o ON o.id = oi.order_id
+                WHERE oi.product_id = ANY($1)
+                  AND o.stock_released_at IS NULL
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM invoices inv
+                      WHERE inv.order_id = o.id
+                        AND inv.voided_at IS NULL
+                        AND inv.exported_to_autocount_at IS NOT NULL
+                  )
+                GROUP BY oi.product_id
+            ),
+            return_restocks AS (
+                SELECT ori.product_id, SUM(ori.accepted_quantity)::bigint AS restocked_qty
+                FROM order_return_items ori
+                JOIN order_returns r ON r.id = ori.return_id
+                JOIN orders o ON o.id = r.order_id
+                WHERE ori.product_id = ANY($1)
+                  AND ori.restocked_at IS NOT NULL
+                  AND o.stock_released_at IS NULL
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM invoices inv
+                      WHERE inv.order_id = o.id
+                        AND inv.voided_at IS NULL
+                        AND inv.exported_to_autocount_at IS NOT NULL
+                  )
+                GROUP BY ori.product_id
+            )
+            SELECT od.product_id,
+                   GREATEST(od.ordered_qty - COALESCE(rr.restocked_qty, 0), 0)::integer AS net_deduction
+            FROM order_deductions od
+            LEFT JOIN return_restocks rr ON rr.product_id = od.product_id
+            "#,
+        )
+        .bind(&existing_ids)
+        .fetch_all(&mut *tx)
+        .await?;
+
+        for (product_id, net_deduction) in deductions {
+            deductions_by_product.insert(product_id, net_deduction);
+        }
+    }
+
+    let mut existing_rows: Vec<(i32, usize, CatalogueImportRow, String)> = Vec::new();
+    let mut new_rows: Vec<(usize, CatalogueImportRow, String)> = Vec::new();
+    for (seq, row, slug) in usable_rows {
+        if let Some(&product_id) = id_by_key.get(&(row.item_code.clone(), row.uom.clone())) {
+            existing_rows.push((product_id, seq, row, slug));
+        } else {
+            new_rows.push((seq, row, slug));
+        }
+    }
+
+    existing_rows.sort_by_key(|(product_id, seq, _, _)| (*product_id, *seq));
+    new_rows.sort_by(|(seq_a, a, _), (seq_b, b, _)| {
+        a.item_code
+            .cmp(&b.item_code)
+            .then_with(|| a.uom.cmp(&b.uom))
+            .then_with(|| seq_a.cmp(seq_b))
+    });
+
     let mut created = 0usize;
     let mut updated = 0usize;
 
-    for row in &rows {
-        let (slug, _) = resolve_category_slug_and_name(&row.category);
-        if slug.is_empty() {
-            problems.push(format!("{}: category could not be resolved", row.item_code));
-            continue;
-        }
+    for (product_id, _, row, slug) in existing_rows {
+        let net_deduction = deductions_by_product.get(&product_id).copied().unwrap_or(0);
+        let adjusted_stock = (row.stock_quantity - net_deduction).max(0);
+        sqlx::query(
+            r#"
+            UPDATE products
+            SET name = $2,
+                category_slug = $3,
+                price_cents = $4,
+                stock_quantity = $5,
+                imported_at = now()
+            WHERE id = $1
+            "#,
+        )
+        .bind(product_id)
+        .bind(&row.name)
+        .bind(&slug)
+        .bind(row.price_cents)
+        .bind(adjusted_stock)
+        .execute(&mut *tx)
+        .await?;
+        updated += 1;
+    }
 
+    for (_, row, slug) in new_rows {
         let inserted = sqlx::query_scalar::<_, bool>(
             r#"
             INSERT INTO products (
@@ -434,21 +558,38 @@ pub async fn import_catalogue(pool: &PgPool, body: &str) -> Result<CatalogueImpo
                 category_slug = EXCLUDED.category_slug,
                 price_cents = EXCLUDED.price_cents,
                 stock_quantity = GREATEST(
-                    EXCLUDED.stock_quantity - COALESCE((
-                        SELECT SUM(oi.quantity)::integer
-                        FROM order_items oi
-                        JOIN orders o ON o.id = oi.order_id
-                        WHERE oi.product_id = products.id
-                          AND o.stock_released_at IS NULL
-                          AND o.fulfillment_status NOT IN ('completed', 'delivered', 'canceled', 'cancelled')
-                          AND NOT EXISTS (
-                              SELECT 1
-                              FROM invoices inv
-                              WHERE inv.order_id = o.id
-                                AND inv.voided_at IS NULL
-                                AND inv.exported_to_autocount_at IS NOT NULL
-                          )
-                    ), 0),
+                    EXCLUDED.stock_quantity - GREATEST(
+                        COALESCE((
+                            SELECT SUM(oi.quantity)::bigint
+                            FROM order_items oi
+                            JOIN orders o ON o.id = oi.order_id
+                            WHERE oi.product_id = products.id
+                              AND o.stock_released_at IS NULL
+                              AND NOT EXISTS (
+                                  SELECT 1
+                                  FROM invoices inv
+                                  WHERE inv.order_id = o.id
+                                    AND inv.voided_at IS NULL
+                                    AND inv.exported_to_autocount_at IS NOT NULL
+                              )
+                        ), 0) - COALESCE((
+                            SELECT SUM(ori.accepted_quantity)::bigint
+                            FROM order_return_items ori
+                            JOIN order_returns r ON r.id = ori.return_id
+                            JOIN orders o ON o.id = r.order_id
+                            WHERE ori.product_id = products.id
+                              AND ori.restocked_at IS NOT NULL
+                              AND o.stock_released_at IS NULL
+                              AND NOT EXISTS (
+                                  SELECT 1
+                                  FROM invoices inv
+                                  WHERE inv.order_id = o.id
+                                    AND inv.voided_at IS NULL
+                                    AND inv.exported_to_autocount_at IS NOT NULL
+                              )
+                        ), 0),
+                        0
+                    )::integer,
                     0
                 ),
                 imported_at = now()
@@ -476,7 +617,7 @@ pub async fn import_catalogue(pool: &PgPool, body: &str) -> Result<CatalogueImpo
 
     problems.truncate(50); // enough to diagnose, not enough to flood the console
     Ok(CatalogueImportReport {
-        rows_read: rows.len(),
+        rows_read,
         products_created: created,
         products_updated: updated,
         categories_created,

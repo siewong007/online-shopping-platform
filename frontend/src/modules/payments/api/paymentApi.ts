@@ -1,11 +1,13 @@
-import { fallbackPayments } from "@/data/fallback";
+import { fallbackPayments, fallbackStockExceptions } from "@/data/fallback";
 import { deleteJson, fetchJson, postJson, putJson } from "@/shared/api/http";
 import type {
   CreatePaymentInput,
   GatewayReconciliationResult,
   GatewayRefundResult,
   Payment,
+  PaymentStockException,
   RefundPaymentInput,
+  ResolvePaymentStockExceptionInput,
   UpdatePaymentInput
 } from "../types";
 
@@ -28,7 +30,10 @@ export function deletePayment(paymentId: number): Promise<void> {
 export function reconcilePayment(paymentId: number): Promise<GatewayReconciliationResult> {
   return postJson<Record<string, never>, GatewayReconciliationResult>(
     `/api/admin/payments/${paymentId}/reconcile`,
-    {}
+    {},
+    "admin",
+    undefined,
+    { timeoutMs: 25_000 }
   );
 }
 
@@ -38,6 +43,26 @@ export function refundPayment(
 ): Promise<GatewayRefundResult> {
   return postJson<RefundPaymentInput, GatewayRefundResult>(
     `/api/admin/payments/${paymentId}/refund`,
+    input,
+    "admin",
+    undefined,
+    { timeoutMs: 25_000 }
+  );
+}
+
+export function fetchPaymentStockExceptions(
+  status?: "all" | "open" | "resolved"
+): Promise<PaymentStockException[]> {
+  const query = status ? `?status=${encodeURIComponent(status)}` : "";
+  return fetchJson(`/api/admin/payments/stock-exceptions${query}`, fallbackStockExceptions);
+}
+
+export function resolvePaymentStockException(
+  exceptionId: number,
+  input: ResolvePaymentStockExceptionInput
+): Promise<PaymentStockException> {
+  return postJson<ResolvePaymentStockExceptionInput, PaymentStockException>(
+    `/api/admin/payments/stock-exceptions/${exceptionId}/resolve`,
     input
   );
 }

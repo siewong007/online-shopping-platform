@@ -125,3 +125,62 @@ export type UpdateOrderFulfillmentInput = {
 };
 
 export type OrderControlProduct = Product;
+
+export type OrderReturnStatus = "requested" | "inspected" | "closed";
+
+export type OrderReturnItem = {
+  id: number;
+  return_id: number;
+  product_id: number;
+  product_name: string;
+  ordered_quantity: number;
+  requested_quantity: number;
+  received_quantity: number;
+  accepted_quantity: number;
+  rejected_quantity: number;
+  condition_note: string;
+  restocked_at: string | null;
+};
+
+export type OrderReturn = {
+  id: number;
+  order_id: number;
+  customer_name: string;
+  customer_email: string;
+  order_fulfillment_status: string;
+  status: OrderReturnStatus;
+  reason: string;
+  inspection_note: string;
+  idempotency_key: string;
+  created_by: string;
+  inspected_by: string;
+  inspected_at: string | null;
+  restocked_at: string | null;
+  created_at: string;
+  updated_at: string;
+  items: OrderReturnItem[];
+};
+
+export type CreateOrderReturnItemInput = {
+  product_id: number;
+  requested_quantity: number;
+};
+
+export type CreateOrderReturnInput = {
+  idempotency_key?: string;
+  reason: string;
+  items: CreateOrderReturnItemInput[];
+};
+
+export type InspectOrderReturnItemInput = {
+  product_id: number;
+  received_quantity: number;
+  accepted_quantity: number;
+  rejected_quantity: number;
+  condition_note?: string;
+};
+
+export type InspectOrderReturnInput = {
+  inspection_note?: string;
+  items: InspectOrderReturnItemInput[];
+};

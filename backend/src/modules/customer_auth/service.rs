@@ -162,11 +162,11 @@ pub async fn login(
     }
 
     let lower_email = email.to_lowercase();
-    let lock_key = sha256_hex(format!("login:{lower_email}").as_bytes());
+    let lock_key = sha256_hex(format!("login:{lower_email}:{source_ip}").as_bytes());
     let lock = customer_email_lock(&lock_key);
     let _guard = lock.lock().await;
 
-    let throttle_bucket = format!("login:{lower_email}");
+    let throttle_bucket = format!("login:{lower_email}:{source_ip}");
     let ip_throttle_bucket = format!("loginip:{source_ip}");
     let (failures, ip_failures) = tokio::try_join!(
         repository::count_recent_customer_auth_throttles(pool, &throttle_bucket, 15),

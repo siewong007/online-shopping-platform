@@ -632,7 +632,11 @@ pub async fn update_sales_status(
         .execute(&mut *tx)
         .await?;
         crate::db::orders::reverse_order_loyalty_on_full_refund(&mut tx, order_id).await?;
-        crate::db::orders::release_order_offers_and_stock(&mut tx, order_id).await?;
+        if fulfillment_status == "received" {
+            crate::db::orders::release_order_offers_and_stock(&mut tx, order_id).await?;
+        } else {
+            crate::db::orders::release_order_offers_only(&mut tx, order_id).await?;
+        }
     }
 
     tx.commit().await?;
@@ -644,11 +648,22 @@ pub async fn fetch_sales_summary(pool: &PgPool) -> Result<SalesSummaryPayload> {
     let by_status_fut = async {
         sqlx::query_as::<_, SalesStatusCount>(
             r#"
-            WITH captured_refunds AS (
-                SELECT order_id, SUM(amount_refunded_cents)::bigint AS refunded_cents
+            WITH payment_totals AS (
+                SELECT
+                    order_id,
+                    COALESCE(SUM(amount_refunded_cents), 0)::bigint AS refunded_cents,
+                    COALESCE(SUM(GREATEST(amount_cents - amount_refunded_cents, 0)) FILTER (WHERE status = 'Captured'), 0)::bigint AS net_captured_cents
                 FROM payments
                 WHERE status IN ('Captured', 'Refunded')
                 GROUP BY order_id
+            ),
+            manual_invoice_totals AS (
+                SELECT inv.order_id, COALESCE(SUM(ip.amount_cents), 0)::bigint AS manual_paid_cents
+                FROM invoice_payments ip
+                JOIN invoices inv ON inv.id = ip.invoice_id
+                WHERE inv.voided_at IS NULL
+                  AND ip.payment_id IS NULL
+                GROUP BY inv.order_id
             )
             SELECT
                 COALESCE(meta.status, 'confirmed') AS status,
@@ -658,14 +673,19 @@ pub async fn fetch_sales_summary(pool: &PgPool) -> Result<SalesSummaryPayload> {
                       OR COALESCE(meta.payment_status, 'unpaid') = 'refunded'
                       OR (orders.stock_released_at IS NOT NULL AND COALESCE(meta.payment_status, 'unpaid') = 'unpaid')
                     THEN 0
-                    ELSE GREATEST(
-                        COALESCE(meta.total_cents, orders.subtotal_cents) - COALESCE(refunds.refunded_cents, 0),
-                        0
+                    ELSE LEAST(
+                        COALESCE(meta.total_cents, orders.subtotal_cents)::bigint,
+                        GREATEST(
+                            COALESCE(meta.total_cents, orders.subtotal_cents)::bigint - COALESCE(pay.refunded_cents, 0),
+                            COALESCE(pay.net_captured_cents, 0) + COALESCE(inv_pay.manual_paid_cents, 0),
+                            0
+                        )
                     )
                 END), 0)::bigint AS total_cents
             FROM orders
             LEFT JOIN order_sales_meta meta ON meta.order_id = orders.id
-            LEFT JOIN captured_refunds refunds ON refunds.order_id = orders.id
+            LEFT JOIN payment_totals pay ON pay.order_id = orders.id
+            LEFT JOIN manual_invoice_totals inv_pay ON inv_pay.order_id = orders.id
             GROUP BY COALESCE(meta.status, 'confirmed')
             "#,
         )
@@ -677,22 +697,38 @@ pub async fn fetch_sales_summary(pool: &PgPool) -> Result<SalesSummaryPayload> {
     let by_channel_fut = async {
         sqlx::query_as::<_, SalesChannelCount>(
             r#"
-            WITH captured_refunds AS (
-                SELECT order_id, SUM(amount_refunded_cents)::bigint AS refunded_cents
+            WITH payment_totals AS (
+                SELECT
+                    order_id,
+                    COALESCE(SUM(amount_refunded_cents), 0)::bigint AS refunded_cents,
+                    COALESCE(SUM(GREATEST(amount_cents - amount_refunded_cents, 0)) FILTER (WHERE status = 'Captured'), 0)::bigint AS net_captured_cents
                 FROM payments
                 WHERE status IN ('Captured', 'Refunded')
                 GROUP BY order_id
+            ),
+            manual_invoice_totals AS (
+                SELECT inv.order_id, COALESCE(SUM(ip.amount_cents), 0)::bigint AS manual_paid_cents
+                FROM invoice_payments ip
+                JOIN invoices inv ON inv.id = ip.invoice_id
+                WHERE inv.voided_at IS NULL
+                  AND ip.payment_id IS NULL
+                GROUP BY inv.order_id
             )
             SELECT
                 COALESCE(meta.channel, 'web') AS channel,
                 COUNT(*) AS count,
-                COALESCE(SUM(GREATEST(
-                    COALESCE(meta.total_cents, orders.subtotal_cents) - COALESCE(refunds.refunded_cents, 0),
-                    0
+                COALESCE(SUM(LEAST(
+                    COALESCE(meta.total_cents, orders.subtotal_cents)::bigint,
+                    GREATEST(
+                        COALESCE(meta.total_cents, orders.subtotal_cents)::bigint - COALESCE(pay.refunded_cents, 0),
+                        COALESCE(pay.net_captured_cents, 0) + COALESCE(inv_pay.manual_paid_cents, 0),
+                        0
+                    )
                 )), 0)::bigint AS total_cents
             FROM orders
             LEFT JOIN order_sales_meta meta ON meta.order_id = orders.id
-            LEFT JOIN captured_refunds refunds ON refunds.order_id = orders.id
+            LEFT JOIN payment_totals pay ON pay.order_id = orders.id
+            LEFT JOIN manual_invoice_totals inv_pay ON inv_pay.order_id = orders.id
             WHERE COALESCE(meta.status, 'confirmed') <> 'cancelled'
               AND COALESCE(meta.payment_status, 'unpaid') <> 'refunded'
               AND NOT (orders.stock_released_at IS NOT NULL AND COALESCE(meta.payment_status, 'unpaid') = 'unpaid')

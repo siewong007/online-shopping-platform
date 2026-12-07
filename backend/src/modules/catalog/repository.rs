@@ -55,13 +55,13 @@ pub async fn update_product_stock(
     crate::db::update_product_stock(pool, product_id, input).await
 }
 
-pub async fn import_catalogue(pool: &PgPool, body: &str) -> Result<CatalogueImportReport> {
+pub async fn import_catalogue(pool: &PgPool, body: String) -> Result<CatalogueImportReport> {
     crate::db::import_catalogue(pool, body).await
 }
 
 pub async fn import_product_image_manifest(
     pool: &PgPool,
-    body: &str,
+    body: String,
     dry_run: bool,
     changed_by: &str,
 ) -> Result<ProductImageImportReport> {

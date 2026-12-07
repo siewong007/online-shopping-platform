@@ -62,27 +62,27 @@ Shared controls on the Axum service:
 | `GET` | `/api/storefront/products/{product_id}` | Detail plus verified-buyer reviews (`404` while `PUBLIC_STOREFRONT_ENABLED=false`) |
 | `GET` | `/api/offers` | Public promotions and vouchers (`404` while `PUBLIC_STOREFRONT_ENABLED=false`) |
 | `POST` | `/api/support/conversations` | Turnstile. Opens a guest thread |
-| `GET` | `/api/support/conversation` | Guest session thread |
-| `PUT` | `/api/support/conversation` | Close the guest thread |
-| `GET` | `/api/support/messages` | Turnstile on this route |
-| `POST` | `/api/support/messages` | Turnstile on this route |
-| `GET` | `/api/customer-portal/lookup` | Guest lookup by email and order id. Returns that order only. 5 attempts per email and 30 per IP per 10 minutes. Loyalty profile is omitted |
+| `GET` | `/api/support/conversation` | Guest session thread (`404` while `PUBLIC_STOREFRONT_ENABLED=false`) |
+| `PUT` | `/api/support/conversation` | Close the guest thread (`404` while `PUBLIC_STOREFRONT_ENABLED=false`) |
+| `GET` | `/api/support/messages` | Turnstile on this route (`404` while `PUBLIC_STOREFRONT_ENABLED=false`) |
+| `POST` | `/api/support/messages` | Turnstile on this route (`404` while `PUBLIC_STOREFRONT_ENABLED=false`) |
+| `GET` | `/api/customer-portal/lookup` | Guest lookup by email and order id. Returns that order only. 5 attempts per email and 30 per IP per 10 minutes. Loyalty profile is omitted (`404` while `PUBLIC_STOREFRONT_ENABLED=false`) |
 | `POST` | `/api/checkout` | Turnstile. Legacy unpaid checkout. `410 Gone` unless `ALLOW_LEGACY_UNPAID_CHECKOUT=true` outside production. Caddy also returns `503` for this path in production until launch |
 | `POST` | `/api/checkout/payment` | Turnstile. Gateway checkout. Obeys `PAYMENT_ACTIVATION_MODE` |
 | `POST` | `/api/checkout/quote` | Rate limit only. No Turnstile, because the storefront re-quotes on cart edits and Turnstile tokens are single-use (`404` while `PUBLIC_STOREFRONT_ENABLED=false`) |
-| `POST` | `/api/account/register` | Turnstile |
-| `POST` | `/api/account/login` | Turnstile |
-| `POST` | `/api/account/password-reset/request` | Turnstile. Link uses `#reset_token=` on `FRONTEND_ORIGIN` |
-| `POST` | `/api/account/password-reset/confirm` | |
-| `POST` | `/api/account/logout` | |
-| `GET` | `/api/account/me` | Bearer customer session |
-| `GET` | `/api/account/sessions` | |
-| `DELETE` | `/api/account/sessions/others` | |
-| `DELETE` | `/api/account/sessions/{session_id}` | |
-| `POST` | `/api/account/products/{product_id}/reviews` | Turnstile. Verified buyer |
-| `GET` | `/api/customer-portal/me/membership` | |
-| `GET` | `/api/customer-portal/me/benefits` | |
-| `GET` | `/api/customer-portal/me/transactions` | |
+| `POST` | `/api/account/register` | Turnstile (`404` while `PUBLIC_STOREFRONT_ENABLED=false`) |
+| `POST` | `/api/account/login` | Turnstile (`404` while `PUBLIC_STOREFRONT_ENABLED=false`) |
+| `POST` | `/api/account/password-reset/request` | Turnstile. Link uses `#reset_token=` on `FRONTEND_ORIGIN` (`404` while `PUBLIC_STOREFRONT_ENABLED=false`) |
+| `POST` | `/api/account/password-reset/confirm` | `404` while `PUBLIC_STOREFRONT_ENABLED=false` |
+| `POST` | `/api/account/logout` | `404` while `PUBLIC_STOREFRONT_ENABLED=false` |
+| `GET` | `/api/account/me` | Bearer customer session (`404` while `PUBLIC_STOREFRONT_ENABLED=false`) |
+| `GET` | `/api/account/sessions` | `404` while `PUBLIC_STOREFRONT_ENABLED=false` |
+| `DELETE` | `/api/account/sessions/others` | `404` while `PUBLIC_STOREFRONT_ENABLED=false` |
+| `DELETE` | `/api/account/sessions/{session_id}` | `404` while `PUBLIC_STOREFRONT_ENABLED=false` |
+| `POST` | `/api/account/products/{product_id}/reviews` | Turnstile. Verified buyer (`404` while `PUBLIC_STOREFRONT_ENABLED=false`) |
+| `GET` | `/api/customer-portal/me/membership` | `404` while `PUBLIC_STOREFRONT_ENABLED=false` |
+| `GET` | `/api/customer-portal/me/benefits` | `404` while `PUBLIC_STOREFRONT_ENABLED=false` |
+| `GET` | `/api/customer-portal/me/transactions` | `404` while `PUBLIC_STOREFRONT_ENABLED=false` |
 
 There is no `DELETE /api/account/me`. Erasure is a launch decision; see [roadmap.md](roadmap.md).
 
@@ -125,8 +125,13 @@ Bearer admin session. RBAC is page plus action (`frontend/src/data/pageRegistry.
 | `GET`, `POST` | `/api/admin/orders` |
 | `PUT`, `DELETE` | `/api/admin/orders/{order_id}` |
 | `PUT` | `/api/admin/orders/{order_id}/fulfillment` |
+| `GET` | `/api/admin/returns` |
+| `POST` | `/api/admin/orders/{order_id}/returns` |
+| `POST` | `/api/admin/returns/{return_id}/inspect` |
 | `GET`, `POST` | `/api/admin/payments` |
 | `PUT`, `DELETE` | `/api/admin/payments/{payment_id}` |
+| `GET` | `/api/admin/payments/stock-exceptions` |
+| `POST` | `/api/admin/payments/stock-exceptions/{exception_id}/resolve` |
 | `POST` | `/api/admin/payments/activation-grants` |
 | `POST` | `/api/admin/payments/{payment_id}/reconcile` |
 | `POST` | `/api/admin/payments/{payment_id}/refund` |
@@ -189,7 +194,7 @@ Background tasks started in `backend/src/main.rs`, both stopped on Ctrl-C or SIG
 
 ## 4. Data
 
-One applied migration: `backend/migrations/0001_schema.sql` (DDL only). Idempotent reference data is `backend/db/seed.sql`. `deploy/migrate.sh` records SHA-256 checksums in `app_schema_migrations`. The next schema change is a new `NNNN_*.sql`. Do not edit `0001_schema.sql`.
+Migrations: `backend/migrations/0001_schema.sql` (base DDL) and `backend/migrations/0002_returns_and_stock_exceptions.sql` (return inspection ledger & stock exception resolution metadata). Idempotent reference data is `backend/db/seed.sql`. `deploy/migrate.sh` records SHA-256 checksums in `app_schema_migrations`. The next schema change is `0003_*.sql`. Do not edit applied migrations.
 
 | Area | Tables |
 |---|---|
@@ -197,7 +202,7 @@ One applied migration: `backend/migrations/0001_schema.sql` (DDL only). Idempote
 | Catalogue | `categories`, `products`, `product_image_metadata`, `product_image_history`, `supplier_info`, `product_supplier`, `services`, `pro_stats`, `inventory_items` |
 | Customers | `customer_accounts`, `customer_sessions`, `customer_mfa_factors`, `customer_mfa_recovery_codes`, `customer_mfa_challenges`, `customer_password_reset_tokens`, `customer_auth_throttles`, `customer_portal_profiles`, `portal_lookup_attempts`, `membership_tiers`, `membership_benefits` |
 | Offers and shipping | `promotions`, `vouchers`, `shipping_services`, `shipping_service_rates` |
-| Orders | `orders`, `order_items`, `order_fulfillment_history`, `order_offer_redemptions`, `order_shipping_addresses`, `shipments`, `shipment_events`, `product_reviews` |
+| Orders | `orders`, `order_items`, `order_fulfillment_history`, `order_offer_redemptions`, `order_shipping_addresses`, `shipments`, `shipment_events`, `product_reviews`, `order_returns`, `order_return_items` |
 | Money | `order_sales_meta`, `sales_status_history`, `payments`, `payment_gateway_events`, `payment_refunds`, `payment_stock_exceptions`, `payment_activation_grants`, `invoices`, `invoice_line_items`, `invoice_payments` |
 | Operations | `support_conversations`, `support_messages`, `support_sessions`, `system_settings`, `email_outbox`, `audit_events`, `fulfillment_items`, `campaign_options`, `activity_items`, `admin_metrics` |
 

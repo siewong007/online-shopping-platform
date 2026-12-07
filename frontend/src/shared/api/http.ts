@@ -98,14 +98,17 @@ function requestHeaders(
   return headers;
 }
 
-function createTimedSignal(inputSignal?: AbortSignal | null): TimedSignal {
+function createTimedSignal(
+  inputSignal?: AbortSignal | null,
+  timeoutMs: number = REQUEST_TIMEOUT_MS
+): TimedSignal {
   const controller = new AbortController();
   let timedOut = false;
   const abortFromInput = () => controller.abort(inputSignal?.reason);
   const timeout = globalThis.setTimeout(() => {
     timedOut = true;
     controller.abort(new DOMException("Request timed out", "TimeoutError"));
-  }, REQUEST_TIMEOUT_MS);
+  }, timeoutMs);
 
   if (inputSignal?.aborted) {
     abortFromInput();
@@ -212,13 +215,22 @@ async function errorFromResponse(response: Response, path: string): Promise<ApiE
   });
 }
 
-async function performFetch(path: string, init: RequestInit, scope: AuthScope): Promise<Response> {
-  const timedSignal = createTimedSignal(init.signal);
+export type HttpRequestInit = RequestInit & {
+  timeoutMs?: number;
+};
+
+async function performFetch(
+  path: string,
+  init: HttpRequestInit,
+  scope: AuthScope
+): Promise<Response> {
+  const { timeoutMs, ...fetchInit } = init;
+  const timedSignal = createTimedSignal(fetchInit.signal, timeoutMs);
 
   try {
     return await fetch(`${API_URL}${path}`, {
-      ...init,
-      headers: requestHeaders(false, init.headers, scope),
+      ...fetchInit,
+      headers: requestHeaders(false, fetchInit.headers, scope),
       signal: timedSignal.signal
     });
   } catch (cause) {
@@ -390,7 +402,7 @@ function isTransportLevelFailure(error: unknown): boolean {
 
 export async function requestJson<TResponse>(
   path: string,
-  init: RequestInit = {},
+  init: HttpRequestInit = {},
   scope: AuthScope = "admin"
 ): Promise<TResponse> {
   let response: Response;
@@ -410,7 +422,7 @@ export async function requestJson<TResponse>(
 
 export async function requestBlob(
   path: string,
-  init: RequestInit = {},
+  init: HttpRequestInit = {},
   scope: AuthScope = "admin"
 ): Promise<Blob> {
   let response: Response;
@@ -435,14 +447,16 @@ export async function postJson<TBody, TResponse>(
   path: string,
   body: TBody,
   scope: AuthScope = "admin",
-  headers?: HeadersInit
+  headers?: HeadersInit,
+  options?: { timeoutMs?: number }
 ): Promise<TResponse> {
   return requestJson<TResponse>(
     path,
     {
       method: "POST",
       headers: requestHeaders(true, headers, scope),
-      body: JSON.stringify(body)
+      body: JSON.stringify(body),
+      timeoutMs: options?.timeoutMs
     },
     scope
   );

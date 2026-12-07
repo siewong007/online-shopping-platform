@@ -56,7 +56,8 @@ export function importCatalogue(csv: string): Promise<CatalogueImportReport> {
   return requestJson<CatalogueImportReport>("/api/admin/catalogue/import", {
     method: "POST",
     headers: { "Content-Type": "text/csv" },
-    body: csv
+    body: csv,
+    timeoutMs: 35_000
   });
 }
 
@@ -70,7 +71,8 @@ export function importProductImages(
     {
       method: "POST",
       headers: { "Content-Type": "text/csv" },
-      body: csv
+      body: csv,
+      timeoutMs: 35_000
     }
   );
 }

@@ -13,7 +13,9 @@ import type {
   GatewayRefundResult,
   Payment,
   PaymentStatus,
+  PaymentStockException,
   RefundPaymentInput,
+  ResolvePaymentStockExceptionInput,
   UpdatePaymentInput
 } from "../types";
 
@@ -74,10 +76,24 @@ type PaymentManagementPanelProps = {
   onDeletePayment: (paymentId: number) => Promise<void>;
   onReconcilePayment?: (paymentId: number) => Promise<GatewayReconciliationResult>;
   onRefundPayment?: (paymentId: number, input: RefundPaymentInput) => Promise<GatewayRefundResult>;
+  onResolveStockException?: (
+    exceptionId: number,
+    input: ResolvePaymentStockExceptionInput
+  ) => Promise<PaymentStockException>;
   onUpdatePayment: (paymentId: number, input: UpdatePaymentInput) => Promise<Payment>;
   orders: Order[];
   payments: Payment[];
+  stockExceptions?: PaymentStockException[];
 };
+
+type StockExceptionFilter = "open" | "resolved" | "all";
+
+function stockExceptionKindLabel(kind: string): string {
+  if (kind === "late-payment-stock-shortfall") return "Stock shortfall";
+  if (kind === "late-payment-on-canceled-order") return "Paid after cancel";
+  if (kind === "late-payment-offer-limit-exceeded") return "Offer limit exceeded";
+  return kind;
+}
 
 function generateIdempotencyKey(orderId?: string): string {
   const orderPart = orderId && orderId.length > 0 ? orderId : "new";
@@ -184,9 +200,11 @@ export function PaymentManagementPanel({
   onDeletePayment,
   onReconcilePayment,
   onRefundPayment,
+  onResolveStockException,
   onUpdatePayment,
   orders,
-  payments
+  payments,
+  stockExceptions = []
 }: PaymentManagementPanelProps) {
   const { notify, notifyError } = useNotifications();
   const [editingPaymentId, setEditingPaymentId] = useState<number | null>(null);
@@ -200,6 +218,13 @@ export function PaymentManagementPanel({
   const [refundDraft, setRefundDraft] = useState({ amount: "", idempotency_key: "" });
   const [isRefunding, setIsRefunding] = useState(false);
   const [statusFilter, setStatusFilter] = useState<PaymentStatusFilter>("All");
+  const [exceptionFilter, setExceptionFilter] = useState<StockExceptionFilter>("open");
+  const [resolvingException, setResolvingException] = useState<PaymentStockException | null>(null);
+  const [resolveDraft, setResolveDraft] = useState<ResolvePaymentStockExceptionInput>({
+    action: "acknowledge",
+    note: ""
+  });
+  const [isResolvingException, setIsResolvingException] = useState(false);
   const canSave = editingPaymentId === null ? canCreate : canUpdate;
   const orderById = useMemo(() => new Map(orders.map((order) => [order.id, order])), [orders]);
 
@@ -250,6 +275,54 @@ export function PaymentManagementPanel({
         : payments.filter((payment) => payment.status === statusFilter),
     [payments, statusFilter]
   );
+
+  const openExceptionCount = useMemo(
+    () => stockExceptions.filter((item) => !item.resolved_at).length,
+    [stockExceptions]
+  );
+  const filteredExceptions = useMemo(() => {
+    if (exceptionFilter === "open") return stockExceptions.filter((item) => !item.resolved_at);
+    if (exceptionFilter === "resolved")
+      return stockExceptions.filter((item) => Boolean(item.resolved_at));
+    return stockExceptions;
+  }, [exceptionFilter, stockExceptions]);
+
+  const openResolveModal = (item: PaymentStockException) => {
+    const canReacquire = item.order_stock_released && item.order_fulfillment_status !== "canceled";
+    setResolvingException(item);
+    setResolveDraft({
+      action: canReacquire ? "reacquire_stock" : "acknowledge",
+      note: ""
+    });
+  };
+
+  const handleResolveSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!resolvingException || !onResolveStockException || !canUpdate) return;
+    setIsResolvingException(true);
+    try {
+      const updated = await onResolveStockException(resolvingException.id, {
+        action: resolveDraft.action,
+        note: resolveDraft.note.trim()
+      });
+      setResolvingException(null);
+      notify({
+        severity: "success",
+        title: "Stock exception resolved",
+        message: `Exception #${updated.id} for order #${updated.order_id} was resolved.`,
+        scope: "payments",
+        dedupeKey: `payments:exception:${updated.id}:resolved`
+      });
+    } catch (error) {
+      notifyError(error, {
+        operation: "resolve stock exception",
+        scope: "payments",
+        dedupeKey: `payments:exception:${resolvingException.id}:error`
+      });
+    } finally {
+      setIsResolvingException(false);
+    }
+  };
 
   const paymentSummary = useMemo(() => {
     let captured = 0;
@@ -674,6 +747,137 @@ export function PaymentManagementPanel({
       <article className="dashboard-panel">
         <div className="panel-header">
           <div>
+            <p className="eyebrow">Late-payment stock exceptions</p>
+            <h3>Warehouse shortfall & canceled-order capture review</h3>
+          </div>
+          <span className={`status-pill ${openExceptionCount > 0 ? "warning" : "live"}`}>
+            {openExceptionCount} open
+          </span>
+        </div>
+
+        <ManagementTable
+          columns={[
+            {
+              key: "order",
+              label: "Order",
+              align: "right" as const,
+              sortValue: (item: PaymentStockException) => item.order_id,
+              render: (item: PaymentStockException) => `#${item.order_id}`
+            },
+            {
+              key: "customer",
+              label: "Customer",
+              sortValue: (item: PaymentStockException) => item.customer_name,
+              render: (item: PaymentStockException) => (
+                <div className="table-cell-main">
+                  <strong>{item.customer_name}</strong>
+                  <span>{item.customer_email}</span>
+                </div>
+              )
+            },
+            {
+              key: "kind",
+              label: "Exception",
+              sortValue: (item: PaymentStockException) => item.kind,
+              render: (item: PaymentStockException) => (
+                <div className="table-cell-main">
+                  <span className={`status-pill ${item.resolved_at ? "live" : "warning"}`}>
+                    {stockExceptionKindLabel(item.kind)}
+                  </span>
+                  <span>
+                    {currencyFromCents(item.payment_amount_cents)} ({item.order_fulfillment_status})
+                  </span>
+                </div>
+              )
+            },
+            {
+              key: "details",
+              label: "Details",
+              sortValue: (item: PaymentStockException) => item.details,
+              render: (item: PaymentStockException) => item.details
+            },
+            {
+              key: "status",
+              label: "Resolution",
+              sortValue: (item: PaymentStockException) => item.resolved_at ?? "",
+              render: (item: PaymentStockException) =>
+                item.resolved_at ? (
+                  <div className="table-cell-main">
+                    <span className="status-pill live">{item.resolution_action}</span>
+                    <span>
+                      {item.resolved_by}: {item.resolution_note}
+                    </span>
+                  </div>
+                ) : (
+                  <span className="status-pill danger">Open</span>
+                )
+            },
+            {
+              key: "actions",
+              label: "Actions",
+              render: (item: PaymentStockException) =>
+                !item.resolved_at && onResolveStockException ? (
+                  <button
+                    className="solid-button table-action"
+                    disabled={!canUpdate}
+                    onClick={() => openResolveModal(item)}
+                    type="button"
+                  >
+                    Resolve
+                  </button>
+                ) : (
+                  <span className="table-muted">{item.resolved_at ? "Resolved" : "Open"}</span>
+                )
+            }
+          ]}
+          emptyMessage={
+            exceptionFilter === "open"
+              ? "No open late-payment stock exceptions."
+              : "No stock exceptions match this filter."
+          }
+          filterSlot={
+            <div
+              className="admin-filter-pills"
+              role="group"
+              aria-label="Filter stock exceptions by status"
+            >
+              {(["open", "resolved", "all"] as StockExceptionFilter[]).map((option) => {
+                const count =
+                  option === "open"
+                    ? openExceptionCount
+                    : option === "resolved"
+                      ? stockExceptions.length - openExceptionCount
+                      : stockExceptions.length;
+                const isActive = exceptionFilter === option;
+                return (
+                  <button
+                    aria-pressed={isActive}
+                    className={`admin-filter-pill${isActive ? " is-active" : ""}`}
+                    key={option}
+                    onClick={() => setExceptionFilter(option)}
+                    type="button"
+                  >
+                    {option.charAt(0).toUpperCase() + option.slice(1)} ({count})
+                  </button>
+                );
+              })}
+            </div>
+          }
+          getRowKey={(item) => item.id}
+          getSearchText={(item) =>
+            `#${item.order_id} ${item.customer_name} ${item.customer_email} ${item.kind} ${item.details} ${item.resolution_note}`
+          }
+          initialSortDirection="desc"
+          initialSortKey="order"
+          rows={filteredExceptions}
+          searchPlaceholder="Search order #, customer, or exception..."
+          tableLabel="Late-payment stock exceptions"
+        />
+      </article>
+
+      <article className="dashboard-panel">
+        <div className="panel-header">
+          <div>
             <p className="eyebrow">Payment ledger</p>
             <h3>Recent tenders</h3>
           </div>
@@ -976,6 +1180,83 @@ export function PaymentManagementPanel({
             </button>
           </div>
         </form>
+      </RecordModal>
+
+      <RecordModal
+        eyebrow={resolvingException ? `Exception #${resolvingException.id}` : "Stock exception"}
+        isBusy={isResolvingException}
+        isOpen={resolvingException !== null}
+        onClose={() => {
+          if (!isResolvingException) setResolvingException(null);
+        }}
+        statusLabel={canUpdate ? "Writable" : "Read only"}
+        statusTone={canUpdate ? "live" : undefined}
+        title={
+          resolvingException
+            ? `Resolve order #${resolvingException.order_id} exception`
+            : "Resolve stock exception"
+        }
+      >
+        {resolvingException ? (
+          <form className="admin-form" onSubmit={(event) => void handleResolveSubmit(event)}>
+            <p>{resolvingException.details}</p>
+            <label className="admin-field">
+              Resolution action
+              <select
+                disabled={!canUpdate || isResolvingException}
+                value={resolveDraft.action}
+                onChange={(event) =>
+                  setResolveDraft((current) => ({
+                    ...current,
+                    action: event.target.value as "reacquire_stock" | "acknowledge"
+                  }))
+                }
+              >
+                {resolvingException.order_stock_released &&
+                resolvingException.order_fulfillment_status !== "canceled" ? (
+                  <option value="reacquire_stock">
+                    Re-reserve warehouse stock now (requires available units)
+                  </option>
+                ) : null}
+                <option value="acknowledge">Acknowledge (handled manually or refunded)</option>
+              </select>
+            </label>
+            <label className="admin-field">
+              Resolution note
+              <textarea
+                disabled={!canUpdate || isResolvingException}
+                placeholder={
+                  resolveDraft.action === "acknowledge"
+                    ? "Required: describe refund ID, stock swap, or customer agreement..."
+                    : "Optional note on warehouse allocation..."
+                }
+                required={resolveDraft.action === "acknowledge"}
+                rows={3}
+                value={resolveDraft.note}
+                onChange={(event) =>
+                  setResolveDraft((current) => ({ ...current, note: event.target.value }))
+                }
+              />
+            </label>
+            <div className="form-actions split-actions">
+              <button
+                className="solid-button"
+                disabled={!canUpdate || isResolvingException}
+                type="submit"
+              >
+                {isResolvingException ? "Resolving..." : "Confirm Resolution"}
+              </button>
+              <button
+                className="outline-button"
+                disabled={isResolvingException}
+                onClick={() => setResolvingException(null)}
+                type="button"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        ) : null}
       </RecordModal>
 
       <ConfirmModal

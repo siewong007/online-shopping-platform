@@ -131,3 +131,69 @@ pub struct UpdateOrderFulfillmentInput {
     pub to_status: String,
     pub note: String,
 }
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct OrderReturnItemRecord {
+    pub id: i32,
+    pub return_id: i32,
+    pub product_id: i32,
+    pub product_name: String,
+    pub ordered_quantity: i32,
+    pub requested_quantity: i32,
+    pub received_quantity: i32,
+    pub accepted_quantity: i32,
+    pub rejected_quantity: i32,
+    pub condition_note: String,
+    pub restocked_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OrderReturnRecord {
+    pub id: i32,
+    pub order_id: i32,
+    pub customer_name: String,
+    pub customer_email: String,
+    pub order_fulfillment_status: String,
+    pub status: String,
+    pub reason: String,
+    pub inspection_note: String,
+    pub idempotency_key: String,
+    pub created_by: String,
+    pub inspected_by: String,
+    pub inspected_at: Option<String>,
+    pub restocked_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub items: Vec<OrderReturnItemRecord>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateOrderReturnItemInput {
+    pub product_id: i32,
+    pub requested_quantity: i32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateOrderReturnInput {
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+    pub reason: String,
+    pub items: Vec<CreateOrderReturnItemInput>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct InspectOrderReturnItemInput {
+    pub product_id: i32,
+    pub received_quantity: i32,
+    pub accepted_quantity: i32,
+    pub rejected_quantity: i32,
+    #[serde(default)]
+    pub condition_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct InspectOrderReturnInput {
+    #[serde(default)]
+    pub inspection_note: Option<String>,
+    pub items: Vec<InspectOrderReturnItemInput>,
+}

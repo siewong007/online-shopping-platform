@@ -1,1 +1,1 @@
-pub use crate::models::Payment;
+pub use crate::models::{Payment, PaymentStockExceptionRecord};

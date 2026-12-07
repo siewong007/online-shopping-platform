@@ -158,12 +158,12 @@ fn parse_product_image_manifest_with_count(
 
 pub async fn import_product_image_manifest(
     pool: &PgPool,
-    body: &str,
+    body: impl Into<String>,
     dry_run: bool,
     changed_by: &str,
 ) -> Result<ProductImageImportReport> {
     const MAX_IMPORT_ROWS: usize = 25_000;
-    let owned_body = body.to_string();
+    let owned_body = body.into();
     let (mut approved_rows, rows_pending, rows_read, mut problems) =
         tokio::task::spawn_blocking(move || parse_product_image_manifest_with_count(&owned_body))
             .await
@@ -224,21 +224,60 @@ pub async fn import_product_image_manifest(
 
     let mut tx = pool.begin().await?;
 
-    for row in approved_rows {
-        let product = sqlx::query_as::<_, (i32, String)>(
-            r#"
-            SELECT id, image_url
-            FROM products
-            WHERE source_item_code = $1 AND source_uom = $2
-            FOR UPDATE
-            "#,
-        )
-        .bind(&row.item_code)
-        .bind(&row.uom)
-        .fetch_optional(&mut *tx)
-        .await?;
+    let item_codes: Vec<&str> = approved_rows.iter().map(|r| r.item_code.as_str()).collect();
+    let uoms: Vec<&str> = approved_rows.iter().map(|r| r.uom.as_str()).collect();
+    let matched_ids = sqlx::query_as::<_, (i32, String, String)>(
+        r#"
+        SELECT DISTINCT p.id, p.source_item_code, p.source_uom
+        FROM products p
+        JOIN UNNEST($1::text[], $2::text[]) AS k(item_code, uom)
+          ON p.source_item_code = k.item_code
+         AND p.source_uom = k.uom
+        ORDER BY p.id ASC
+        "#,
+    )
+    .bind(&item_codes)
+    .bind(&uoms)
+    .fetch_all(&mut *tx)
+    .await?;
 
-        let Some((product_id, previous_image_url)) = product else {
+    let mut id_by_key: std::collections::HashMap<(String, String), i32> =
+        std::collections::HashMap::with_capacity(matched_ids.len());
+    let mut ordered_ids: Vec<i32> = Vec::with_capacity(matched_ids.len());
+    for (id, code, uom) in matched_ids {
+        id_by_key.insert((code, uom), id);
+        ordered_ids.push(id);
+    }
+
+    let mut locked_urls: std::collections::HashMap<i32, String> =
+        std::collections::HashMap::with_capacity(ordered_ids.len());
+    if !ordered_ids.is_empty() {
+        let rows_locked = sqlx::query_as::<_, (i32, String)>(
+            "SELECT id, image_url FROM products WHERE id = ANY($1) ORDER BY id ASC FOR UPDATE",
+        )
+        .bind(&ordered_ids)
+        .fetch_all(&mut *tx)
+        .await?;
+        for (id, image_url) in rows_locked {
+            locked_urls.insert(id, image_url);
+        }
+    }
+
+    let mut ordered_approved: Vec<(i32, ProductImageManifestRow)> = Vec::new();
+    for row in approved_rows {
+        if let Some(&product_id) = id_by_key.get(&(row.item_code.clone(), row.uom.clone())) {
+            ordered_approved.push((product_id, row));
+        } else {
+            problems.push(format!(
+                "{} / {}: no matching imported product",
+                row.item_code, row.uom
+            ));
+        }
+    }
+    ordered_approved.sort_by_key(|(product_id, _)| *product_id);
+
+    for (product_id, row) in ordered_approved {
+        let Some(previous_image_url) = locked_urls.get(&product_id).cloned() else {
             problems.push(format!(
                 "{} / {}: no matching imported product",
                 row.item_code, row.uom
@@ -251,6 +290,7 @@ pub async fn import_product_image_manifest(
             products_unchanged += 1;
         } else {
             products_updated += 1;
+            locked_urls.insert(product_id, row.image_url.clone());
             sqlx::query("UPDATE products SET image_url = $1 WHERE id = $2")
                 .bind(&row.image_url)
                 .bind(product_id)

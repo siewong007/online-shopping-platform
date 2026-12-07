@@ -104,18 +104,20 @@ pub async fn prepare_gateway_refund(
         );
     }
 
-    let pending_refund_cents = sqlx::query_scalar::<_, i64>(
-        "SELECT COALESCE(SUM(amount_cents), 0)::bigint FROM payment_refunds WHERE payment_id = $1 AND status = 'Pending'",
+    let has_pending_refund = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM payment_refunds WHERE payment_id = $1 AND status = 'Pending')",
     )
     .bind(payment_id)
     .fetch_one(&mut *tx)
     .await?;
+    if has_pending_refund {
+        bail!(
+            "Another refund request for this payment is currently in progress; wait for it to finish or reconcile before issuing another refund."
+        );
+    }
 
     let remaining = i32::try_from(
-        (i64::from(payment.amount_cents)
-            - i64::from(payment.amount_refunded_cents)
-            - pending_refund_cents)
-            .max(0),
+        (i64::from(payment.amount_cents) - i64::from(payment.amount_refunded_cents)).max(0),
     )
     .unwrap_or(0);
     let amount_cents = requested_amount_cents.unwrap_or(remaining);
@@ -185,6 +187,15 @@ pub async fn complete_gateway_refund(
         .await?
         .ok_or_else(|| anyhow::anyhow!("Unknown refund request."))?;
     if refund_status == "Succeeded" {
+        if !provider_refund_id.trim().is_empty() {
+            sqlx::query(
+                "UPDATE payment_refunds SET provider_refund_id = $1, updated_at = now() WHERE id = $2 AND provider_refund_id = ''",
+            )
+            .bind(provider_refund_id.trim())
+            .bind(refund_id)
+            .execute(&mut *tx)
+            .await?;
+        }
         tx.commit().await?;
         return Ok(());
     }
@@ -260,12 +271,31 @@ pub async fn settle_reconciled_gateway_refunds_with_delta(
     provider_reports_refunded: bool,
 ) -> Result<i32> {
     let mut tx = pool.begin().await?;
+    let delta = settle_reconciled_gateway_refunds_tx(
+        &mut tx,
+        payment_id,
+        provider_refunded_cents,
+        provider_reports_refunded,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(delta)
+}
+
+/// Reconciles gateway refund state inside an existing database transaction so webhook/reconcile
+/// deduplication and refund settlement commit or roll back atomically.
+pub(crate) async fn settle_reconciled_gateway_refunds_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    payment_id: i32,
+    provider_refunded_cents: Option<i32>,
+    provider_reports_refunded: bool,
+) -> Result<i32> {
     let (order_id, paid_cents, local_refunded_cents, provider, currency) =
         sqlx::query_as::<_, (i32, i32, i32, String, String)>(
             "SELECT order_id, amount_cents, amount_refunded_cents, provider, currency FROM payments WHERE id = $1 FOR UPDATE",
         )
         .bind(payment_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?
         .ok_or_else(|| anyhow::anyhow!("Payment {payment_id} does not exist."))?;
 
@@ -279,7 +309,7 @@ pub async fn settle_reconciled_gateway_refunds_with_delta(
         "#,
     )
     .bind(payment_id)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await?;
 
     let target_refunded = if let Some(provider_total) = provider_refunded_cents {
@@ -287,7 +317,6 @@ pub async fn settle_reconciled_gateway_refunds_with_delta(
     } else if provider_reports_refunded {
         paid_cents
     } else {
-        tx.commit().await?;
         return Ok(0);
     };
 
@@ -314,10 +343,9 @@ pub async fn settle_reconciled_gateway_refunds_with_delta(
                 "#,
             )
             .bind(stale_or_unknown_ids.as_slice())
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         }
-        tx.commit().await?;
         return Ok(0);
     }
 
@@ -341,6 +369,31 @@ pub async fn settle_reconciled_gateway_refunds_with_delta(
             })
             .sum();
 
+        let matched_fifo_ids: Option<Vec<i64>> = if !unresolved.is_empty() {
+            if let Some((exact_id, _, _, _)) =
+                unresolved.iter().find(|(_, amt, _, _)| *amt == delta)
+            {
+                Some(vec![*exact_id])
+            } else {
+                let mut acc = 0_i64;
+                let mut prefix_ids = Vec::new();
+                for (id, amt, _, _) in &unresolved {
+                    acc += i64::from(*amt);
+                    prefix_ids.push(*id);
+                    if acc >= i64::from(delta) {
+                        break;
+                    }
+                }
+                if acc == i64::from(delta) {
+                    Some(prefix_ids)
+                } else {
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         if !unresolved.is_empty() && i64::from(delta) == unresolved_sum {
             sqlx::query(
                 r#"
@@ -352,7 +405,7 @@ pub async fn settle_reconciled_gateway_refunds_with_delta(
                 "#,
             )
             .bind(payment_id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         } else if !stale_or_unknown_ids.is_empty() && i64::from(delta) == stale_or_unknown_sum {
             sqlx::query(
@@ -365,28 +418,61 @@ pub async fn settle_reconciled_gateway_refunds_with_delta(
                 "#,
             )
             .bind(stale_or_unknown_ids.as_slice())
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
-        } else {
-            // Reconcile out-of-band / HitPay dashboard refunds with an explicit audit row.
-            let synthetic_key = format!(
-                "provider-reconcile:{payment_id}:{target_refunded}:{}",
-                uuid::Uuid::new_v4()
-            );
+        } else if let Some(matched_ids) = matched_fifo_ids {
             sqlx::query(
                 r#"
-                INSERT INTO payment_refunds
-                    (payment_id, provider, idempotency_key, amount_cents, currency, status, requested_by)
-                VALUES ($1, $2, $3, $4, $5, 'Succeeded', 'provider-reconcile')
+                UPDATE payment_refunds
+                SET status = 'Succeeded',
+                    failure_reason = '',
+                    updated_at = now()
+                WHERE id = ANY($1)
                 "#,
             )
-            .bind(payment_id)
-            .bind(&provider)
-            .bind(&synthetic_key)
-            .bind(delta)
-            .bind(&currency)
-            .execute(&mut *tx)
+            .bind(matched_ids.as_slice())
+            .execute(&mut **tx)
             .await?;
+        } else {
+            let synthetic_delta = if !unresolved.is_empty() && i64::from(delta) > unresolved_sum {
+                sqlx::query(
+                    r#"
+                    UPDATE payment_refunds
+                    SET status = 'Succeeded',
+                        failure_reason = '',
+                        updated_at = now()
+                    WHERE payment_id = $1 AND status IN ('Unknown', 'Pending')
+                    "#,
+                )
+                .bind(payment_id)
+                .execute(&mut **tx)
+                .await?;
+                i32::try_from(i64::from(delta) - unresolved_sum).unwrap_or(0)
+            } else {
+                delta
+            };
+
+            if synthetic_delta > 0 {
+                // Reconcile out-of-band / HitPay dashboard refunds with an explicit audit row.
+                let synthetic_key = format!(
+                    "provider-reconcile:{payment_id}:{target_refunded}:{}",
+                    uuid::Uuid::new_v4()
+                );
+                sqlx::query(
+                    r#"
+                    INSERT INTO payment_refunds
+                        (payment_id, provider, idempotency_key, amount_cents, currency, status, requested_by)
+                    VALUES ($1, $2, $3, $4, $5, 'Succeeded', 'provider-reconcile')
+                    "#,
+                )
+                .bind(payment_id)
+                .bind(&provider)
+                .bind(&synthetic_key)
+                .bind(synthetic_delta)
+                .bind(&currency)
+                .execute(&mut **tx)
+                .await?;
+            }
         }
 
         sqlx::query(
@@ -400,14 +486,13 @@ pub async fn settle_reconciled_gateway_refunds_with_delta(
         )
         .bind(target_refunded)
         .bind(payment_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
 
-        sync_order_payment_status_for_payment(&mut tx, order_id, Some(payment_id)).await?;
+        sync_order_payment_status_for_payment(tx, order_id, Some(payment_id)).await?;
         newly_refunded = delta;
     }
 
-    tx.commit().await?;
     Ok(newly_refunded)
 }
 

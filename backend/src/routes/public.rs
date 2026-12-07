@@ -8,21 +8,21 @@ use crate::{
     modules::{
         customer_auth, customer_portal, offers, orders, payments, reviews, storefront, support,
     },
-    rate_limit, turnstile,
+    rate_limit,
+    routes::middleware::require_public_storefront_enabled,
+    turnstile,
 };
 
 pub(super) fn router(state: &AppState) -> Router<AppState> {
     let turnstile_layer = middleware::from_fn_with_state(state.clone(), turnstile::verify);
     let rate_limit_layer = middleware::from_fn_with_state(state.clone(), rate_limit::limit);
+    let storefront_enabled_layer =
+        middleware::from_fn_with_state(state.clone(), require_public_storefront_enabled);
 
-    // Unauthenticated surfaces a bot can hammer cheaply sit behind the fixed-window per-IP
-    // limiter. Provider webhooks and `/api/health` stay outside it.
-    let public = Router::new()
+    // Shopper-facing catalog, cart quotes, accounts, reviews, portal, and support routes all fail
+    // closed (404) while `PUBLIC_STOREFRONT_ENABLED=false` (showcase-only deployments).
+    let shop_routes = Router::new()
         .route("/api/storefront", get(storefront::controller::storefront))
-        .route(
-            "/api/storefront/sitemap.xml",
-            get(storefront::controller::sitemap),
-        )
         .route(
             "/api/storefront/products/{product_id}",
             get(reviews::controller::product_detail),
@@ -47,16 +47,8 @@ pub(super) fn router(state: &AppState) -> Router<AppState> {
             "/api/customer-portal/lookup",
             get(customer_portal::controller::lookup_customer_portal),
         )
-        .route(
-            "/api/checkout",
-            post(orders::controller::checkout).route_layer(turnstile_layer.clone()),
-        )
-        .route(
-            "/api/checkout/payment",
-            post(payments::controller::checkout_with_gateway).route_layer(turnstile_layer.clone()),
-        )
-        // Deliberately unprotected: the storefront re-quotes automatically on every cart change
-        // and Turnstile tokens are single-use; the rate limiter stays this route's only gate.
+        // Deliberately unprotected by Turnstile: the storefront re-quotes automatically on every
+        // cart change and Turnstile tokens are single-use; the rate limiter stays this route's gate.
         .route("/api/checkout/quote", post(orders::controller::quote))
         .route(
             "/api/account/register",
@@ -94,22 +86,39 @@ pub(super) fn router(state: &AppState) -> Router<AppState> {
         )
         .route(
             "/api/account/products/{product_id}/reviews",
-            post(reviews::controller::create_review).route_layer(turnstile_layer),
+            post(reviews::controller::create_review).route_layer(turnstile_layer.clone()),
         )
-        .route_layer(rate_limit_layer.clone());
-
-    Router::new()
-        .merge(public)
         .route(
             "/api/customer-portal/me/membership",
-            get(customer_portal::controller::membership).route_layer(rate_limit_layer.clone()),
+            get(customer_portal::controller::membership),
         )
         .route(
             "/api/customer-portal/me/benefits",
-            get(customer_portal::controller::benefits).route_layer(rate_limit_layer.clone()),
+            get(customer_portal::controller::benefits),
         )
         .route(
             "/api/customer-portal/me/transactions",
-            get(customer_portal::controller::transactions).route_layer(rate_limit_layer),
+            get(customer_portal::controller::transactions),
         )
+        .route_layer(storefront_enabled_layer)
+        .route_layer(rate_limit_layer.clone());
+
+    // Unauthenticated surfaces a bot can hammer cheaply sit behind the fixed-window per-IP
+    // limiter. Provider webhooks and `/api/health` stay outside it.
+    let public = Router::new()
+        .route(
+            "/api/storefront/sitemap.xml",
+            get(storefront::controller::sitemap),
+        )
+        .route(
+            "/api/checkout",
+            post(orders::controller::checkout).route_layer(turnstile_layer.clone()),
+        )
+        .route(
+            "/api/checkout/payment",
+            post(payments::controller::checkout_with_gateway).route_layer(turnstile_layer),
+        )
+        .route_layer(rate_limit_layer);
+
+    Router::new().merge(shop_routes).merge(public)
 }

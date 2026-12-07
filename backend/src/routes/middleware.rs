@@ -71,6 +71,17 @@ pub(super) async fn require_product_image_import_permission(
     }
 }
 
+pub(super) async fn require_public_storefront_enabled(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if !state.public_storefront_enabled {
+        return (StatusCode::NOT_FOUND, "Not found.".to_string()).into_response();
+    }
+    next.run(request).await
+}
+
 pub(super) async fn concurrency_limit(
     semaphore: Arc<Semaphore>,
     request: Request,

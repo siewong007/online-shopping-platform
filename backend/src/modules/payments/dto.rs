@@ -1,4 +1,12 @@
-pub use crate::models::{CreatePaymentInput, UpdatePaymentInput};
+pub use crate::models::{
+    CreatePaymentInput, ResolvePaymentStockExceptionInput, UpdatePaymentInput,
+};
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct StockExceptionListQuery {
+    #[serde(default)]
+    pub status: Option<String>,
+}
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct RefundPaymentInput {

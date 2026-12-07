@@ -24,7 +24,8 @@ export function startPaymentCheckout(
     "/api/checkout/payment",
     input,
     "customer",
-    turnstileHeaders(turnstileToken)
+    turnstileHeaders(turnstileToken),
+    { timeoutMs: 25_000 }
   );
 }
 

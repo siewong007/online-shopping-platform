@@ -40,3 +40,30 @@ pub struct UpdatePaymentInput {
     pub reference: String,
     pub notes: String,
 }
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct PaymentStockExceptionRecord {
+    pub id: i64,
+    pub payment_id: i32,
+    pub order_id: i32,
+    pub customer_name: String,
+    pub customer_email: String,
+    pub order_fulfillment_status: String,
+    pub order_stock_released: bool,
+    pub payment_amount_cents: i32,
+    pub payment_status: String,
+    pub kind: String,
+    pub details: String,
+    pub created_at: String,
+    pub resolved_at: Option<String>,
+    pub resolved_by: String,
+    pub resolution_action: String,
+    pub resolution_note: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ResolvePaymentStockExceptionInput {
+    pub action: String,
+    #[serde(default)]
+    pub note: String,
+}

@@ -138,7 +138,7 @@ pub async fn update_product_stock(
 pub async fn import_catalogue(
     pool: &PgPool,
     identity: &AdminIdentity,
-    body: &str,
+    body: String,
 ) -> Result<CatalogueImportReport> {
     let report = repository::import_catalogue(pool, body).await?;
     audit::service::record_event(
@@ -159,7 +159,7 @@ pub async fn import_catalogue(
 pub async fn import_product_image_manifest(
     pool: &PgPool,
     identity: &AdminIdentity,
-    body: &str,
+    body: String,
     dry_run: bool,
 ) -> Result<ProductImageImportReport> {
     let report =
