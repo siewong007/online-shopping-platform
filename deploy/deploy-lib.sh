@@ -83,9 +83,14 @@ load_release_images() {
 }
 
 compose() {
+  local -a extra=()
+  if [[ "${COMPOSE_PROJECT:-}" == "online-shopping" && -f /opt/vps-infra/overrides/ekoway.resource.yml ]]; then
+    extra+=(--file /opt/vps-infra/overrides/ekoway.resource.yml)
+  fi
   docker compose \
     --project-name "$COMPOSE_PROJECT" \
     --file "$COMPOSE_FILE" \
+    "${extra[@]}" \
     "$@"
 }
 
