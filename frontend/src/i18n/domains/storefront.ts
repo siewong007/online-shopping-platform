@@ -185,6 +185,26 @@ export const storefrontTranslations = {
   },
   "shop.product.from": { en: "From", bm: "Dari", zh: "价格自" },
   "shop.product.add": { en: "Add to Cart", bm: "Tambah ke Troli", zh: "加入购物车" },
+  "shop.price.ask": {
+    en: "WhatsApp for price",
+    bm: "WhatsApp untuk harga",
+    zh: "WhatsApp 询价"
+  },
+  "shop.preview.badge": {
+    en: "UNFINISHED · TEST PREVIEW",
+    bm: "BELUM SIAP · PRATONTON UJIAN",
+    zh: "尚未完工 · 测试预览"
+  },
+  "shop.preview.body": {
+    en: "This online shopping platform is unfinished — many product details, stock counts, and listings here are for testing only. Please WhatsApp 017-405 6993 to confirm real stock and today's price before visiting Lorong Salim 17.",
+    bm: "Platform belian dalam talian ini belum siap — banyak maklumat produk, baki stok dan senarai di sini adalah untuk ujian sahaja. Sila WhatsApp 017-405 6993 untuk sahkan stok sebenar dan harga hari ini sebelum datang ke Lorong Salim 17.",
+    zh: "本线上购物平台尚未完工，页面中的许多商品资料、库存数量与列表仅供测试参考。前往诗巫 Lorong Salim 17 门市前，请先 WhatsApp 017-405 6993 确认实际现货与今日价格。"
+  },
+  "shop.preview.cta": {
+    en: "WhatsApp 017-405 6993",
+    bm: "WhatsApp 017-405 6993",
+    zh: "WhatsApp 017-405 6993"
+  },
   "shop.purchase.banner": {
     en: "Pickup only at Salim. Add to cart, then WhatsApp the counter to confirm your pickup. Online card payment is not open yet.",
     bm: "Ambilan di Salim sahaja. Tambah ke troli, kemudian WhatsApp kaunter untuk sahkan. Bayaran kad dalam talian belum dibuka.",
@@ -199,6 +219,11 @@ export const storefrontTranslations = {
     en: "Price as listed. Collect at Lorong Salim 17. Online card payment is not open yet.",
     bm: "Harga seperti dipaparkan. Ambil di Lorong Salim 17. Bayaran kad dalam talian belum dibuka.",
     zh: "价格如图所示。请到 Lorong Salim 17 自取。线上银行卡付款尚未开通。"
+  },
+  "shop.purchase.priceNoteQuote": {
+    en: "WhatsApp 017-405 6993 to confirm today's price and stock. Collect at Lorong Salim 17, Sibu.",
+    bm: "WhatsApp 017-405 6993 untuk sahkan harga dan stok hari ini. Ambil di Lorong Salim 17, Sibu.",
+    zh: "请 WhatsApp 017-405 6993 确认今日价格与现货，门市自取地点：诗巫 Lorong Salim 17。"
   },
   "shop.cartd.buyingPaused": {
     en: "Online card payment is not open yet. Send this pickup list to the counter on WhatsApp.",
@@ -490,6 +515,11 @@ export const storefrontTranslations = {
     bm: "MAKLUMAT DISAHKAN",
     zh: "已核实信息"
   },
+  "shop.detail.previewInformation": {
+    en: "CATALOGUE INFORMATION (TEST PREVIEW)",
+    bm: "MAKLUMAT KATALOG (PRATONTON UJIAN)",
+    zh: "目录资料（测试预览）"
+  },
   "shop.detail.department": { en: "Department", bm: "Jabatan", zh: "部门" },
   "shop.detail.price": { en: "Price", bm: "Harga", zh: "价格" },
   "shop.detail.availability": { en: "Availability", bm: "Ketersediaan", zh: "库存状态" },
@@ -497,6 +527,11 @@ export const storefrontTranslations = {
     en: "Only information confirmed by Ekoway is shown.",
     bm: "Hanya maklumat yang disahkan oleh Ekoway dipaparkan.",
     zh: "仅显示经 Ekoway 确认的信息。"
+  },
+  "shop.detail.previewNote": {
+    en: "This shopping platform is still unfinished — product details and stock counts shown here may be test data. Please confirm actual availability and price with Ekoway on WhatsApp.",
+    bm: "Platform belian ini masih belum siap — maklumat produk dan stok yang dipaparkan mungkin data ujian. Sila sahkan stok sebenar dan harga dengan Ekoway melalui WhatsApp.",
+    zh: "本购物平台仍在建设中，此处显示的商品资料与库存可能为测试数据，请通过 WhatsApp 向 Ekoway 确认实际现货与价格。"
   },
   "shop.detail.moreIn": {
     en: "More in {department}",

@@ -12,7 +12,10 @@ import {
   formatWorklistPrice,
   isGenericPlaceholderImage,
   localizeCategoryName,
+  PREVIEW_NOTICE_ENABLED,
+  PRODUCT_IMAGES_ENABLED,
   productStockState,
+  PUBLIC_PRICES_ENABLED,
   PURCHASE_ENABLED
 } from "./helpers";
 import "./storefront.css";
@@ -262,7 +265,10 @@ export function ProductDetailView({
 
   const { product } = payload;
   const stockState = productStockState(product);
-  const showProductImage = !imageFailed && !isGenericPlaceholderImage(product.image_url);
+  const showProductImage =
+    PRODUCT_IMAGES_ENABLED && !imageFailed && !isGenericPlaceholderImage(product.image_url);
+  const showPrice = PUBLIC_PRICES_ENABLED && product.price_cents > 0;
+  const displayPrice = showPrice ? formatWorklistPrice(product.price_cents) : t("shop.price.ask");
   const categories = storefront?.categories ?? [];
   const storefrontProducts = storefront?.products ?? [];
   const categoryCounts = storefront?.category_counts ?? [];
@@ -412,40 +418,52 @@ export function ProductDetailView({
             {product.name}
           </h1>
           <div className="pdp-buy__rule" aria-hidden="true" />
-          <div className="pdp-buy__price">{formatWorklistPrice(product.price_cents)}</div>
+          <div className="pdp-buy__price">{displayPrice}</div>
           {!PURCHASE_ENABLED ? (
-            <p className="pdp-price-note">{t("shop.purchase.priceNote")}</p>
+            <p className="pdp-price-note">
+              {showPrice ? t("shop.purchase.priceNote") : t("shop.purchase.priceNoteQuote")}
+            </p>
           ) : null}
           <div className={`pdp-stock pdp-stock--${stockState}`}>
             <i aria-hidden="true" />
             <span>{stockLabel}</span>
           </div>
-          <div className="pdp-primary-actions" ref={primaryActionsRef}>
-            {PURCHASE_ENABLED ? quantityControl() : null}
-            {PURCHASE_ENABLED ? (
-              <button
-                className="pdp-add"
-                disabled={stockState === "out"}
-                onClick={addSelectedQuantity}
-                type="button"
+          {PURCHASE_ENABLED ? (
+            <>
+              <div className="pdp-primary-actions" ref={primaryActionsRef}>
+                {quantityControl()}
+                <button
+                  className="pdp-add"
+                  disabled={stockState === "out"}
+                  onClick={addSelectedQuantity}
+                  type="button"
+                >
+                  {stockState === "out" ? t("shop.product.stock.out") : t("shop.product.add")}
+                </button>
+              </div>
+              <a
+                className={`pdp-whatsapp${stockState === "out" ? " pdp-whatsapp--lead" : ""}`}
+                href={whatsappHref}
+                rel="noopener noreferrer"
+                target="_blank"
               >
-                {stockState === "out" ? t("shop.product.stock.out") : t("shop.product.add")}
-              </button>
-            ) : (
-              <a className="pdp-add" href={whatsappHref} rel="noopener noreferrer" target="_blank">
-                {t("shop.purchase.askPrice")}
+                <i aria-hidden="true" />
+                {t("shop.detail.askWhatsapp")}
               </a>
-            )}
-          </div>
-          <a
-            className={`pdp-whatsapp${stockState === "out" ? " pdp-whatsapp--lead" : ""}`}
-            href={whatsappHref}
-            rel="noopener noreferrer"
-            target="_blank"
-          >
-            <i aria-hidden="true" />
-            {t("shop.detail.askWhatsapp")}
-          </a>
+            </>
+          ) : (
+            <div className="pdp-primary-actions" ref={primaryActionsRef}>
+              <a
+                className="pdp-whatsapp pdp-whatsapp--lead"
+                href={whatsappHref}
+                rel="noopener noreferrer"
+                target="_blank"
+              >
+                <i aria-hidden="true" />
+                {t("shop.detail.askWhatsapp")}
+              </a>
+            </div>
+          )}
           {departmentCount > 0 ? (
             <div className="pdp-buy__foot">
               <button onClick={() => onOpenDepartment(product.category_slug)} type="button">
@@ -458,7 +476,11 @@ export function ProductDetailView({
       </section>
 
       <section className="pdp-verified" aria-labelledby="pdp-verified-heading">
-        <h2 id="pdp-verified-heading">{t("shop.detail.verifiedInformation")}</h2>
+        <h2 id="pdp-verified-heading">
+          {PREVIEW_NOTICE_ENABLED
+            ? t("shop.detail.previewInformation")
+            : t("shop.detail.verifiedInformation")}
+        </h2>
         <dl>
           <div>
             <dt>{t("shop.detail.department")}</dt>
@@ -466,14 +488,16 @@ export function ProductDetailView({
           </div>
           <div>
             <dt>{t("shop.detail.price")}</dt>
-            <dd className="pdp-mono">{formatWorklistPrice(product.price_cents)}</dd>
+            <dd className={showPrice ? "pdp-mono" : undefined}>{displayPrice}</dd>
           </div>
           <div>
             <dt>{t("shop.detail.availability")}</dt>
             <dd>{stockLabel}</dd>
           </div>
         </dl>
-        <p>{t("shop.detail.verifiedNote")}</p>
+        <p>
+          {PREVIEW_NOTICE_ENABLED ? t("shop.detail.previewNote") : t("shop.detail.verifiedNote")}
+        </p>
       </section>
 
       {!isFallbackDetail ? (
@@ -519,7 +543,11 @@ export function ProductDetailView({
                       </button>
                     </h3>
                     <div className="shop-product-card__commerce">
-                      <span className="shop-price">{formatWorklistPrice(item.price_cents)}</span>
+                      <span className="shop-price">
+                        {PUBLIC_PRICES_ENABLED && item.price_cents > 0
+                          ? formatWorklistPrice(item.price_cents)
+                          : t("shop.price.ask")}
+                      </span>
                       <ListingStockLine product={item} />
                     </div>
                     <div className="shop-product-card__actions">
@@ -588,7 +616,7 @@ export function ProductDetailView({
       {showCondensedActions ? (
         <div className="pdp-condensed-actions" role="region" aria-label={t("shop.detail.purchase")}>
           <dl>
-            <dt>{formatWorklistPrice(product.price_cents)}</dt>
+            <dt>{displayPrice}</dt>
             <dd className={`pdp-stock pdp-stock--${stockState}`}>
               <i aria-hidden="true" />
               {stockLabel}

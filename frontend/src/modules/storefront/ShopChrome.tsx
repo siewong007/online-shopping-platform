@@ -5,7 +5,12 @@ import { EkowayMark } from "@/shared/components/EkowayMark";
 import { PublicSiteChrome } from "@/shared/components/PublicSiteChrome";
 import type { Category, StorefrontPayload } from "@/types";
 import type { LegalSlug } from "../legal/content";
-import { localizeCategoryName } from "./helpers";
+import {
+  localizeCategoryName,
+  PREVIEW_NOTICE_ENABLED,
+  PURCHASE_ENABLED,
+  WA_COUNTER
+} from "./helpers";
 import "./storefront.css";
 
 export { EkowayMark, PublicSiteChrome };
@@ -155,16 +160,18 @@ export function ShopHeader({
           >
             {t("shop.account.short")}
           </button>
-          <button
-            className="shop-header-cart"
-            onClick={onOpenCart}
-            onFocus={onPreloadCart}
-            onMouseEnter={onPreloadCart}
-            type="button"
-          >
-            {t("shop.cart")}
-            {cartCount > 0 ? <span className="shop-header-cart-count">{cartCount}</span> : null}
-          </button>
+          {PURCHASE_ENABLED ? (
+            <button
+              className="shop-header-cart"
+              onClick={onOpenCart}
+              onFocus={onPreloadCart}
+              onMouseEnter={onPreloadCart}
+              type="button"
+            >
+              {t("shop.cart")}
+              {cartCount > 0 ? <span className="shop-header-cart-count">{cartCount}</span> : null}
+            </button>
+          ) : null}
         </div>
       </header>
 
@@ -195,6 +202,25 @@ export function ShopHeader({
           {t("shop.whatsapp")}
         </a>
       </nav>
+      {PREVIEW_NOTICE_ENABLED ? (
+        <div className="shop-preview-alert" role="note" aria-label={t("shop.preview.badge")}>
+          <div className="shop-preview-alert__inner">
+            <span className="shop-preview-alert__badge">
+              <span className="shop-preview-alert__dot" aria-hidden="true" />
+              {t("shop.preview.badge")}
+            </span>
+            <p className="shop-preview-alert__text">{t("shop.preview.body")}</p>
+            <a
+              className="shop-preview-alert__cta"
+              href={WA_COUNTER}
+              rel="noopener noreferrer"
+              target="_blank"
+            >
+              {t("shop.preview.cta")}
+            </a>
+          </div>
+        </div>
+      ) : null}
     </>
   );
 }

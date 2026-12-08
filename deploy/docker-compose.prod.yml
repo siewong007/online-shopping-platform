@@ -100,6 +100,8 @@ services:
       MFA_ENCRYPTION_KEY: "${MFA_ENCRYPTION_KEY:-}"
       PAYMENT_ACTIVATION_MODE: "${PAYMENT_ACTIVATION_MODE:-}"
       PUBLIC_STOREFRONT_ENABLED: "${PUBLIC_STOREFRONT_ENABLED:-false}"
+      PUBLIC_PRICES_ENABLED: "${PUBLIC_PRICES_ENABLED:-false}"
+      PUBLIC_PRODUCT_IMAGES_ENABLED: "${PUBLIC_PRODUCT_IMAGES_ENABLED:-false}"
       # Cloudflare Turnstile secret from secrets.env; blank keeps the bot gate fail-open.
       TURNSTILE_SECRET_KEY: "${TURNSTILE_SECRET_KEY:-}"
       TRUST_PROXY: "${TRUST_PROXY:-true}"

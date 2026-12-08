@@ -24,6 +24,8 @@ pub struct AppState {
     pub schema_verified: Arc<AtomicBool>,
     pub allow_legacy_unpaid_checkout: bool,
     pub public_storefront_enabled: bool,
+    pub public_prices_enabled: bool,
+    pub public_product_images_enabled: bool,
 }
 
 impl AppState {
@@ -45,6 +47,8 @@ impl AppState {
             schema_verified: Arc::new(AtomicBool::new(false)),
             allow_legacy_unpaid_checkout: false,
             public_storefront_enabled: false,
+            public_prices_enabled: false,
+            public_product_images_enabled: false,
         }
     }
 
@@ -66,6 +70,8 @@ impl AppState {
             schema_verified: Arc::new(AtomicBool::new(false)),
             allow_legacy_unpaid_checkout: false,
             public_storefront_enabled: false,
+            public_prices_enabled: false,
+            public_product_images_enabled: false,
         }
     }
 
@@ -101,6 +107,16 @@ impl AppState {
 
     pub fn with_public_storefront_enabled(mut self, enabled: bool) -> Self {
         self.public_storefront_enabled = enabled;
+        self
+    }
+
+    pub fn with_public_prices_enabled(mut self, enabled: bool) -> Self {
+        self.public_prices_enabled = enabled;
+        self
+    }
+
+    pub fn with_public_product_images_enabled(mut self, enabled: bool) -> Self {
+        self.public_product_images_enabled = enabled;
         self
     }
 

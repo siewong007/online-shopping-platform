@@ -4,7 +4,10 @@ import type { CartItem, FulfillmentMethod, Product, ShippingAddressInput } from 
 
 export const CART_STORAGE_KEY = "depot-cart";
 export const DELIVERY_CHECKOUT_ENABLED = import.meta.env.VITE_ENABLE_DELIVERY === "true";
-export const PURCHASE_ENABLED = import.meta.env.VITE_ENABLE_PURCHASE !== "false";
+export const PURCHASE_ENABLED = import.meta.env.VITE_ENABLE_PURCHASE === "true";
+export const PUBLIC_PRICES_ENABLED = import.meta.env.VITE_SHOW_PUBLIC_PRICES === "true";
+export const PRODUCT_IMAGES_ENABLED = import.meta.env.VITE_SHOW_PRODUCT_IMAGES === "true";
+export const PREVIEW_NOTICE_ENABLED = import.meta.env.VITE_HIDE_PREVIEW_NOTICE !== "true";
 export const CARD_PAY_ENABLED = import.meta.env.VITE_ENABLE_CARD_PAY === "true";
 export const WA_COUNTER = "https://wa.me/60174056993";
 

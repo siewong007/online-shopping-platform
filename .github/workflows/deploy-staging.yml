@@ -207,7 +207,10 @@ jobs:
             --build-arg VITE_ENABLE_SHOP=false \
             --build-arg VITE_ENABLE_ADMIN=false \
             --build-arg VITE_ENABLE_DELIVERY=false \
-            --build-arg VITE_ENABLE_PURCHASE=true \
+            --build-arg VITE_ENABLE_PURCHASE=false \
+            --build-arg VITE_SHOW_PUBLIC_PRICES=false \
+            --build-arg VITE_SHOW_PRODUCT_IMAGES=false \
+            --build-arg VITE_HIDE_PREVIEW_NOTICE=false \
             --build-arg VITE_ENABLE_CARD_PAY=false \
             --build-arg VITE_TURNSTILE_SITE_KEY=0x4AAAAAAExJ1ddYQ-cmc9DX \
             --label "org.opencontainers.image.revision=$DEPLOY_SHA" \

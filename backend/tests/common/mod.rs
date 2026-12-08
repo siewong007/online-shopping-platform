@@ -60,6 +60,26 @@ pub fn app_with_turnstile(pool: PgPool, siteverify_url: &str) -> Router {
     )
 }
 
+/// App state with public catalogue prices enabled for opt-in price filter/sort tests.
+pub fn app_with_public_prices(pool: PgPool) -> Router {
+    routes::build_router(
+        AppState::with_payment_activation_mode(pool, PaymentActivationMode::Public)
+            .with_public_storefront_enabled(true)
+            .with_public_prices_enabled(true),
+        HeaderValue::from_static("http://localhost:5173"),
+    )
+}
+
+/// App state with public product images enabled for opt-in image ordering tests.
+pub fn app_with_public_product_images(pool: PgPool) -> Router {
+    routes::build_router(
+        AppState::with_payment_activation_mode(pool, PaymentActivationMode::Public)
+            .with_public_storefront_enabled(true)
+            .with_public_product_images_enabled(true),
+        HeaderValue::from_static("http://localhost:5173"),
+    )
+}
+
 pub async fn publish_seed_products(pool: &PgPool) {
     sqlx::query("UPDATE products SET featured = TRUE")
         .execute(pool)
