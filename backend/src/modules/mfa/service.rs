@@ -10,7 +10,13 @@ use chacha20poly1305::{
     XChaCha20Poly1305,
     aead::{Aead, KeyInit, Payload},
 };
-use rand::{RngCore, rngs::OsRng};
+use rand::{TryRng, rngs::SysRng};
+
+fn fill_random(bytes: &mut [u8]) {
+    SysRng
+        .try_fill_bytes(bytes)
+        .expect("system random number generator is available");
+}
 use sqlx::PgPool;
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -155,7 +161,7 @@ fn encrypt_secret_v2(
     let cipher = XChaCha20Poly1305::new_from_slice(key)
         .map_err(|_| anyhow::anyhow!("MFA encryption key has the wrong length"))?;
     let mut nonce_bytes = [0_u8; 24];
-    OsRng.fill_bytes(&mut nonce_bytes);
+    fill_random(&mut nonce_bytes);
     let aad = mfa_v2_aad(admin_user_id);
     let ciphertext = cipher
         .encrypt(
@@ -210,7 +216,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 
 fn random_token() -> String {
     let mut bytes = vec![0_u8; CHALLENGE_TOKEN_BYTES];
-    OsRng.fill_bytes(&mut bytes);
+    fill_random(&mut bytes);
     hex_encode(&bytes)
 }
 
@@ -228,7 +234,7 @@ fn generate_recovery_code() -> String {
     let mut random_bytes = [0_u8; 16];
     let mut filled = 0;
     while filled < chars.len() {
-        OsRng.fill_bytes(&mut random_bytes);
+        fill_random(&mut random_bytes);
         for &byte in &random_bytes {
             if (byte as usize) < limit {
                 chars[filled] = ALPHABET[(byte as usize) % ALPHABET.len()];
@@ -375,7 +381,7 @@ pub async fn begin_enrollment(
         .map_err(map_mfa_error("enrollment start"))?;
 
     let mut secret = vec![0_u8; SECRET_BYTES];
-    OsRng.fill_bytes(&mut secret);
+    fill_random(&mut secret);
     let totp = build_totp(
         &secret,
         Some("Ekoway Hardware".to_string()),
@@ -1205,7 +1211,7 @@ mod tests {
     #[test]
     fn totp_verification_matches_adjacent_steps_only() {
         let mut secret = vec![0_u8; SECRET_BYTES];
-        OsRng.fill_bytes(&mut secret);
+        fill_random(&mut secret);
         let totp = build_totp(&secret, None, "test".to_string()).unwrap();
         let now_step = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
