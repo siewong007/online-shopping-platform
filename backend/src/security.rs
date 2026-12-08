@@ -3,11 +3,8 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
-use argon2::{
-    Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version,
-    password_hash::SaltString,
-};
-use rand::{RngCore, rngs::OsRng};
+use argon2::{Algorithm, Argon2, Params, PasswordHasher, PasswordVerifier, Version};
+use rand::{TryRng, rngs::SysRng};
 use tokio::sync::Semaphore;
 
 const MAX_ADMIN_ARGON2: usize = 2;
@@ -71,9 +68,9 @@ pub fn hash_password(password: &str) -> Result<String> {
         bail!("Password cannot be empty.");
     }
 
-    let salt = SaltString::generate(&mut OsRng);
+    // Argon2 0.6 draws the salt itself and keeps this instance's params.
     let password_hash = argon2_instance()
-        .hash_password(password.as_bytes(), &salt)
+        .hash_password(password.as_bytes())
         .map_err(|error| anyhow!("failed to hash password: {error}"))?
         .to_string();
 
@@ -81,12 +78,8 @@ pub fn hash_password(password: &str) -> Result<String> {
 }
 
 pub fn verify_password(password: &str, password_hash: &str) -> bool {
-    let Ok(parsed_hash) = PasswordHash::new(password_hash) else {
-        return false;
-    };
-
     argon2_instance()
-        .verify_password(password.as_bytes(), &parsed_hash)
+        .verify_password(password.as_bytes(), password_hash)
         .is_ok()
 }
 
@@ -194,9 +187,15 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
+fn fill_random(bytes: &mut [u8]) {
+    SysRng
+        .try_fill_bytes(bytes)
+        .expect("system random number generator is available");
+}
+
 pub fn generate_session_token() -> String {
     let mut bytes = [0_u8; 32];
-    OsRng.fill_bytes(&mut bytes);
+    fill_random(&mut bytes);
 
     let mut token = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
